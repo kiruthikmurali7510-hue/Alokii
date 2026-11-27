@@ -1,8 +1,7 @@
 import React from 'react';
-import { StyleSheet, Text, View, TouchableOpacity, Dimensions } from 'react-native';
+import { StyleSheet, Text, View, TouchableOpacity } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 
-const { width } = Dimensions.get('window');
 
 export default function SuccessScreen({ reportDetails, onBackHome }) {
   const formatDate = () => {

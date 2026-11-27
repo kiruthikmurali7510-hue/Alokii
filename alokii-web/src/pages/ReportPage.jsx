@@ -1,7 +1,7 @@
 // src/pages/ReportPage.jsx
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { uploadImage } from '../services/uploadImage';
+import { uploadImage, MAX_IMAGE_BYTES } from '../services/uploadImage';
 import { runAIPipeline } from '../services/api';
 import { supabase } from '../services/supabaseClient';
 import { detectRoadType } from '../services/roadDetection';
@@ -38,13 +38,32 @@ export default function ReportPage() {
     if (position) return { latitude: position.latitude, longitude: position.longitude };
     const lat = parseFloat(manualLat);
     const lng = parseFloat(manualLng);
-    if (!isNaN(lat) && !isNaN(lng)) return { latitude: lat, longitude: lng };
+    if (!isNaN(lat) && !isNaN(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
+      return { latitude: lat, longitude: lng };
+    }
     return null;
   };
 
+  // Free the preview object URL when it changes or the page unmounts.
+  useEffect(() => {
+    return () => {
+      if (imagePreview) URL.revokeObjectURL(imagePreview);
+    };
+  }, [imagePreview]);
+
   const handleImageChange = (e) => {
     const file = e.target.files?.[0];
+    e.target.value = ''; // allow re-selecting the same file later
     if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setError('Please choose an image file.');
+      return;
+    }
+    if (file.size > MAX_IMAGE_BYTES) {
+      setError('Image is too large (max 10 MB). Please take a smaller photo.');
+      return;
+    }
+    setError(null);
     setImageFile(file);
     setImagePreview(URL.createObjectURL(file));
   };
@@ -55,7 +74,7 @@ export default function ReportPage() {
 
     // --- Validation ---
     if (!name.trim()) { setError('Please enter your name.'); return; }
-    if (!phone.trim() || phone.trim().length < 7) { setError('Please enter a valid phone number.'); return; }
+    if (!/^\+?[0-9][0-9\s-]{6,17}$/.test(phone.trim())) { setError('Please enter a valid phone number (digits only, 7-15 digits).'); return; }
     if (!imageFile) { setError('Please select an image of the issue.'); return; }
 
     const location = getFinalLocation();
@@ -77,8 +96,8 @@ export default function ReportPage() {
       // Step 2: Run AI pipeline (non-fatal — won't block submission if backend is down)
       setSubmitStep('Running AI analysis…');
       const aiResult = await runAIPipeline(imageFile); // passes file directly
-      const aiLabel = aiResult?.label || null;
-      const aiConfidence = aiResult?.confidence || null;
+      const aiLabel = aiResult?.label ?? null;
+      const aiConfidence = aiResult?.confidence ?? null;
 
       // ─── REVIEW NEEDED GATE ────────────────────────────────────────────
       // If AI is uncertain, quarantine the report immediately.
@@ -160,16 +179,21 @@ export default function ReportPage() {
         ai_label: aiLabel,
         ai_confidence: aiConfidence,
         road_type: detectedRoadType,
-        nearby_hospital_count: nearbyData.hospitalCount,
-        nearby_police_count: nearbyData.policeCount,
-        nearby_shop_count: nearbyData.shopCount,
-        nearby_risk_score: nearbyRiskScore,
       };
+      // Only store place counts when the lookup really worked; otherwise leave them
+      // empty so the admin can fetch them later instead of trusting fake zeros.
+      if (!nearbyData.failed) {
+        reportPayload.nearby_hospital_count = nearbyData.hospitalCount;
+        reportPayload.nearby_police_count = nearbyData.policeCount;
+        reportPayload.nearby_shop_count = nearbyData.shopCount;
+        reportPayload.nearby_risk_score = nearbyRiskScore;
+      }
 
       let { error: insertError } = await supabase.from('reports').insert([reportPayload]);
 
       if (insertError && (insertError.message?.includes('column') || insertError.message?.includes('does not exist'))) {
         console.warn('Supabase reports table lacks nearby columns. Retrying insert without them...');
+        // eslint-disable-next-line no-unused-vars
         const { nearby_hospital_count, nearby_police_count, nearby_shop_count, nearby_risk_score, ...fallbackPayload } = reportPayload;
         const { error: fallbackError } = await supabase.from('reports').insert([fallbackPayload]);
         insertError = fallbackError;

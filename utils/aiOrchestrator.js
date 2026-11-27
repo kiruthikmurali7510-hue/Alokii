@@ -16,6 +16,9 @@
  * - < 0.70 confidence or "unknown": Flag for review (Requires Review status)
  */
 
+// Same Flask backend the website uses. Override with EXPO_PUBLIC_BACKEND_URL.
+const BACKEND_URL = (process.env.EXPO_PUBLIC_BACKEND_URL || 'https://backendalokii.onrender.com').replace(/\/+$/, '');
+
 export const runAIPipeline = async (imageUri) => {
   console.log('[AIOrchestrator] Starting AI classification pipeline via backend...');
   
@@ -33,7 +36,7 @@ export const runAIPipeline = async (imageUri) => {
     
     // 3. POST to Flask backend
     console.log('[AIOrchestrator] Sending request to Flask /analyze-image endpoint...');
-    const apiResponse = await fetch("https://alokii.onrender.com/analyze-image", {
+    const apiResponse = await fetch(`${BACKEND_URL}/analyze-image`, {
       method: 'POST',
       body: formData,
     });

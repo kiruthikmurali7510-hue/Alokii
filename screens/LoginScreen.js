@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
-import { StyleSheet, Text, View, TextInput, TouchableOpacity, Dimensions, KeyboardAvoidingView, Platform, ScrollView } from 'react-native';
+import { StyleSheet, Text, View, TextInput, TouchableOpacity, KeyboardAvoidingView, Platform, ScrollView } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
+import { supabase } from '../supabase';
 
-const { width } = Dimensions.get('window');
 
 export default function LoginScreen({ onLoginSuccess, onBack }) {
   const [username, setUsername] = useState('');
@@ -10,26 +10,27 @@ export default function LoginScreen({ onLoginSuccess, onBack }) {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
-  const handleLogin = () => {
+  const handleLogin = async () => {
     setError('');
-    
+
     if (!username.trim() || !password.trim()) {
       setError('Please fill in all fields.');
       return;
     }
 
     setLoading(true);
+    // Real sign-in through Supabase Auth (no passwords stored in the app).
+    const { error: signInError } = await supabase.auth.signInWithPassword({
+      email: username.trim(),
+      password,
+    });
+    setLoading(false);
 
-    // Simulate network delay
-    setTimeout(() => {
-      setLoading(false);
-      // Check credentials
-      if (username.trim() === 'admin@gov' && password === 'Gov@123Secure') {
-        onLoginSuccess();
-      } else {
-        setError('Invalid admin credentials.');
-      }
-    }, 800);
+    if (signInError) {
+      setError('Invalid admin credentials.');
+      return;
+    }
+    onLoginSuccess();
   };
 
   return (
@@ -63,10 +64,10 @@ export default function LoginScreen({ onLoginSuccess, onBack }) {
             ) : null}
 
             <View style={styles.inputGroup}>
-              <Text style={styles.label}>Admin Username</Text>
+              <Text style={styles.label}>Admin Email</Text>
               <TextInput 
                 style={[styles.input, error && styles.inputError]}
-                placeholder="e.g. admin@gov"
+                placeholder="admin email"
                 placeholderTextColor="#94A3B8"
                 autoCapitalize="none"
                 keyboardType="email-address"
@@ -109,7 +110,6 @@ export default function LoginScreen({ onLoginSuccess, onBack }) {
           </View>
         </View>
 
-        <Text style={styles.credentialsHint}>For demo use: admin@gov / Gov@123Secure</Text>
       </ScrollView>
     </KeyboardAvoidingView>
   );

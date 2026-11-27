@@ -10,20 +10,25 @@ export default function useGeolocation() {
     if (!navigator.geolocation) {
       setError('Geolocation is not supported by this browser.');
       setLoading(false);
-      return;
+      return undefined;
     }
-    const onSuccess = (pos) => {
-      setPosition({
-        latitude: pos.coords.latitude,
-        longitude: pos.coords.longitude,
-      });
-      setLoading(false);
+    let active = true;
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        if (!active) return;
+        setPosition({ latitude: pos.coords.latitude, longitude: pos.coords.longitude });
+        setLoading(false);
+      },
+      (err) => {
+        if (!active) return;
+        setError(err.message);
+        setLoading(false);
+      },
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 }
+    );
+    return () => {
+      active = false;
     };
-    const onError = (err) => {
-      setError(err.message);
-      setLoading(false);
-    };
-    navigator.geolocation.getCurrentPosition(onSuccess, onError);
   }, []);
 
   return { position, error, loading };

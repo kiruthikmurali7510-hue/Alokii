@@ -137,7 +137,8 @@ export function calculatePriority(aiConfidence, issueType, roadType, createdAt, 
  * @returns {string}
  */
 export function getPriorityExplanation(priorityLevel, aiConfidence, issueType, roadType, timeDisplay, hospitalCount = null, policeCount = null, shopCount = null) {
-  const levelText = priorityLevel.replace(' Priority', '').toLowerCase(); // high, medium, low
+  priorityLevel = priorityLevel || 'Low Priority';
+  timeDisplay = timeDisplay || '0 mins';
   const issueText = (issueType || 'civic issue').toLowerCase();
   
   const isHighConf = aiConfidence && (aiConfidence <= 1 ? aiConfidence >= 0.8 : aiConfidence >= 80);

@@ -39,3 +39,22 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# secrets — never commit real keys (use .env.example as a template)
+.env
+.env.*
+!.env.example
+alokii-web/.env
+alokii-web/.env.*
+!alokii-web/.env.example
+
+# IDE / OS state
+.idea/
+.vs/
+*.suo
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/

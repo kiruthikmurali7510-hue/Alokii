@@ -14,11 +14,11 @@ export default function SuccessPage() {
           Your civic issue has been reported successfully. Our team will review it shortly.
         </p>
         <div className="success-buttons">
-          <button className="btn-primary" onClick={() => navigate('/dashboard')}>
-            View Dashboard
-          </button>
-          <button className="btn-secondary" onClick={() => navigate('/report')}>
+          <button className="btn-primary" onClick={() => navigate('/report')}>
             Submit Another
+          </button>
+          <button className="btn-secondary" onClick={() => navigate('/')}>
+            Back to Home
           </button>
         </div>
       </div>

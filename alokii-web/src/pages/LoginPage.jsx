@@ -1,23 +1,37 @@
 // src/pages/LoginPage.jsx
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { supabase } from '../services/supabaseClient';
 import './LoginPage.css';
 
 export default function LoginPage() {
-  const [username, setUsername] = useState('');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState(null);
+  const [loading, setLoading] = useState(false);
   const navigate = useNavigate();
 
-  const handleSubmit = (e) => {
+  // Already signed in? Go straight to the dashboard.
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data }) => {
+      if (data.session) navigate('/dashboard', { replace: true });
+    });
+  }, [navigate]);
+
+  const handleSubmit = async (e) => {
     e.preventDefault();
     setError(null);
-    if (username === '123asdf' && password === 'asdfasdf') {
-      sessionStorage.setItem('isAdminLoggedIn', 'true');
-      navigate('/dashboard');
-    } else {
-      setError('Invalid username or password.');
+    setLoading(true);
+    const { error: signInError } = await supabase.auth.signInWithPassword({
+      email: email.trim(),
+      password,
+    });
+    setLoading(false);
+    if (signInError) {
+      setError('Invalid email or password.');
+      return;
     }
+    navigate('/dashboard');
   };
 
   return (
@@ -26,14 +40,16 @@ export default function LoginPage() {
       <form className="login-form" onSubmit={handleSubmit}>
         {error && <p className="login-error" style={{ color: 'red', textAlign: 'center' }}>{error}</p>}
         <label>
-          Username
-          <input type="text" value={username} onChange={(e) => setUsername(e.target.value)} required />
+          Email
+          <input type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} required />
         </label>
         <label>
           Password
-          <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required />
+          <input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
         </label>
-        <button type="submit" className="login-submit">Login</button>
+        <button type="submit" className="login-submit" disabled={loading}>
+          {loading ? 'Signing in…' : 'Login'}
+        </button>
       </form>
     </div>
   );

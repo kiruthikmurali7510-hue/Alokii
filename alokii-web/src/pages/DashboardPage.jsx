@@ -6,6 +6,12 @@ import LeafletMap from '../components/LeafletMap';
 import { calculatePriority, getPriorityExplanation } from '../services/priorityUtils';
 import './DashboardPage.css';
 
+// The web app saves REVIEW_NEEDED, the mobile app saves "Requires Review".
+const isReviewStatus = (status) => {
+  const s = (status || '').toUpperCase().replace(/[\s-]+/g, '_');
+  return s === 'REVIEW_NEEDED' || s === 'REQUIRES_REVIEW';
+};
+
 export default function DashboardPage() {
   const [reports, setReports] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -14,6 +20,7 @@ export default function DashboardPage() {
   // Undo delete state
   const [undoReport, setUndoReport] = useState(null);   // the report object cached for undo
   const undoTimerRef = useRef(null);                     // setTimeout handle
+  const pendingDeleteRef = useRef(null);                 // id waiting for its 15s undo window
   const UNDO_DURATION = 15000; // 15 seconds
   // Session-level cache: report id → { hospitalCount, policeCount, shopCount, riskScore }
   // Prevents redundant Geoapify calls when the same report is opened more than once.
@@ -53,12 +60,25 @@ export default function DashboardPage() {
     }
   }, [activeTab]);
 
+  // Only a signed-in Supabase admin may see the dashboard.
   useEffect(() => {
-    if (sessionStorage.getItem('isAdminLoggedIn') !== 'true') {
-      navigate('/login');
-      return;
-    }
-    fetchReports();
+    let active = true;
+    supabase.auth.getSession().then(({ data }) => {
+      if (!active) return;
+      if (!data.session) {
+        navigate('/login', { replace: true });
+        return;
+      }
+      fetchReports();
+    });
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!session) navigate('/login', { replace: true });
+    });
+    return () => {
+      active = false;
+      sub.subscription.unsubscribe();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [navigate]);
 
   const fetchReports = async () => {
@@ -67,9 +87,10 @@ export default function DashboardPage() {
       .from('reports')
       .select('*')
       .order('created_at', { ascending: false });
-    
+
     if (error) {
       console.error('Error fetching reports:', error);
+      alert('Could not load reports: ' + error.message);
     } else {
       setReports(data || []);
     }
@@ -77,13 +98,14 @@ export default function DashboardPage() {
   };
 
   const handleStatusChange = async (reportId, newStatus) => {
+    const resolvedAt = newStatus === 'Resolved' ? new Date().toISOString() : null;
     // Optimistically update local state first
-    setReports(prev => prev.map(r => r.id === reportId ? { ...r, status: newStatus } : r));
+    setReports(prev => prev.map(r => r.id === reportId ? { ...r, status: newStatus, resolved_at: resolvedAt } : r));
 
     // Update DB
     const { error } = await supabase
       .from('reports')
-      .update({ status: newStatus })
+      .update({ status: newStatus, resolved_at: resolvedAt })
       .eq('id', reportId);
 
     if (error) {
@@ -97,10 +119,30 @@ export default function DashboardPage() {
     navigate('/report');
   };
 
+  const commitDelete = async (reportId) => {
+    if (pendingDeleteRef.current === reportId) {
+      pendingDeleteRef.current = null;
+      undoTimerRef.current = null;
+    }
+    const { error } = await supabase.from('reports').delete().eq('id', reportId);
+    if (error) {
+      console.error('Error deleting report:', error);
+      alert('Failed to delete report: ' + error.message);
+      fetchReports(); // revert on failure
+    }
+  };
+
   const handleDeleteReport = (reportId) => {
     // Find & cache the report for undo before removing
     const reportToDelete = reports.find(r => r.id === reportId);
     if (!reportToDelete) return;
+
+    // A second delete must not cancel the first one: commit it right away.
+    if (undoTimerRef.current && pendingDeleteRef.current) {
+      clearTimeout(undoTimerRef.current);
+      commitDelete(pendingDeleteRef.current);
+    }
+    pendingDeleteRef.current = reportId;
 
     // Optimistically remove from UI immediately
     setReports(prev => prev.filter(r => r.id !== reportId));
@@ -110,17 +152,10 @@ export default function DashboardPage() {
     // Show undo toast
     setUndoReport(reportToDelete);
 
-    // Clear any existing timer
-    if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
-
     // After 15s, actually delete from DB
-    undoTimerRef.current = setTimeout(async () => {
+    undoTimerRef.current = setTimeout(() => {
       setUndoReport(null);
-      const { error } = await supabase.from('reports').delete().eq('id', reportId);
-      if (error) {
-        console.error('Error deleting report:', error);
-        fetchReports(); // revert on failure
-      }
+      commitDelete(reportId);
     }, UNDO_DURATION);
   };
 
@@ -128,6 +163,8 @@ export default function DashboardPage() {
     if (!undoReport) return;
     // Cancel the pending DB delete
     if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    undoTimerRef.current = null;
+    pendingDeleteRef.current = null;
     // Restore the report back into local state (keep sorted by date desc)
     setReports(prev => {
       const restored = [undoReport, ...prev];
@@ -136,17 +173,17 @@ export default function DashboardPage() {
     setUndoReport(null);
   };
 
-  const handleLogout = () => {
-    sessionStorage.removeItem('isAdminLoggedIn');
+  const handleLogout = async () => {
+    await supabase.auth.signOut();
     navigate('/');
   };
 
   // Dynamic calculations for status totals (REVIEW_NEEDED excluded from main counts)
   const reviewReports = useMemo(() =>
-    reports.filter(r => (r.status || '').toUpperCase() === 'REVIEW_NEEDED'),
+    reports.filter(r => isReviewStatus(r.status)),
   [reports]);
   const mainReports = useMemo(() =>
-    reports.filter(r => (r.status || '').toUpperCase() !== 'REVIEW_NEEDED'),
+    reports.filter(r => !isReviewStatus(r.status)),
   [reports]);
   const totalCount = mainReports.length;
   const pendingCount = mainReports.filter(r => (r.status || '').toLowerCase() === 'pending').length;
@@ -304,7 +341,8 @@ export default function DashboardPage() {
   // Paginated subset
   const totalFiltered = filteredReports.length;
   const totalPages = Math.ceil(totalFiltered / itemsPerPage) || 1;
-  const paginatedReports = filteredReports.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage);
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedReports = filteredReports.slice((safePage - 1) * itemsPerPage, safePage * itemsPerPage);
 
   // Reset pagination on filter update
   useEffect(() => {
@@ -336,7 +374,7 @@ export default function DashboardPage() {
     const s = (status || '').toLowerCase();
     if (s === 'resolved') return 'bg-green-50 text-green-700 border-green-200';
     if (s === 'in-progress' || s === 'in progress') return 'bg-blue-50 text-blue-700 border-blue-200';
-    if (s === 'review_needed') return 'bg-orange-50 text-orange-700 border-orange-200';
+    if (isReviewStatus(status)) return 'bg-orange-50 text-orange-700 border-orange-200';
     return 'bg-yellow-50 text-yellow-800 border-yellow-200';
   };
 
@@ -373,25 +411,32 @@ export default function DashboardPage() {
       // 2. Persist to Supabase
       const notesMarker = '[insights_fetched]';
       const cleanNotes = report.admin_notes || '';
-      const newNotes = cleanNotes.includes(notesMarker) ? cleanNotes : `${cleanNotes} ${notesMarker}`.trim();
+      // Only mark insights as fetched (and store counts) when the lookup really worked.
+      const newNotes = nearby.failed || cleanNotes.includes(notesMarker)
+        ? cleanNotes
+        : `${cleanNotes} ${notesMarker}`.trim();
+
+      const updateFields = {
+        ai_label:              selectedCategory.toLowerCase().replace(/ /g, '_'),
+        issue_type:            selectedCategory,
+        status:                'Pending',
+        road_type:             roadType,
+        priority_score:        priorityInfo.priorityScore,
+        priority_level:        priorityInfo.priorityLevel,
+        issue_severity_score:  priorityInfo.severityScore,
+        road_importance_score: priorityInfo.roadScore,
+        admin_notes:           newNotes,
+      };
+      if (!nearby.failed) {
+        updateFields.nearby_hospital_count = nearby.hospitalCount;
+        updateFields.nearby_police_count   = nearby.policeCount;
+        updateFields.nearby_shop_count     = nearby.shopCount;
+        updateFields.nearby_risk_score     = nearby.riskScore;
+      }
 
       const { error: updateError } = await supabase
         .from('reports')
-        .update({
-          ai_label:              selectedCategory.toLowerCase().replace(/ /g, '_'),
-          issue_type:            selectedCategory,
-          status:                'Pending',
-          road_type:             roadType,
-          priority_score:        priorityInfo.priorityScore,
-          priority_level:        priorityInfo.priorityLevel,
-          issue_severity_score:  priorityInfo.severityScore,
-          road_importance_score: priorityInfo.roadScore,
-          nearby_hospital_count: nearby.hospitalCount,
-          nearby_police_count:   nearby.policeCount,
-          nearby_shop_count:     nearby.shopCount,
-          nearby_risk_score:     nearby.riskScore,
-          admin_notes:           newNotes,
-        })
+        .update(updateFields)
         .eq('id', report.id);
 
       if (updateError) throw new Error(updateError.message);
@@ -405,20 +450,24 @@ export default function DashboardPage() {
         road_type:             roadType,
         priority_score:        priorityInfo.priorityScore,
         priority_level:        priorityInfo.priorityLevel,
-        nearby_hospital_count: nearby.hospitalCount,
-        nearby_police_count:   nearby.policeCount,
-        nearby_shop_count:     nearby.shopCount,
-        nearby_risk_score:     nearby.riskScore,
         admin_notes:           newNotes,
+        ...(nearby.failed ? {} : {
+          nearby_hospital_count: nearby.hospitalCount,
+          nearby_police_count:   nearby.policeCount,
+          nearby_shop_count:     nearby.shopCount,
+          nearby_risk_score:     nearby.riskScore,
+        }),
       } : r));
 
-      // Store fresh insights in session cache
-      insightsCacheRef.current.set(report.id, {
-        hospitalCount: nearby.hospitalCount,
-        policeCount:   nearby.policeCount,
-        shopCount:     nearby.shopCount,
-        riskScore:     nearby.riskScore,
-      });
+      // Store fresh insights in session cache (only real data)
+      if (!nearby.failed) {
+        insightsCacheRef.current.set(report.id, {
+          hospitalCount: nearby.hospitalCount,
+          policeCount:   nearby.policeCount,
+          shopCount:     nearby.shopCount,
+          riskScore:     nearby.riskScore,
+        });
+      }
 
       // Clear classification selection for this report
       setClassifySelection(prev => { const n = { ...prev }; delete n[report.id]; return n; });
@@ -489,6 +538,9 @@ export default function DashboardPage() {
     try {
       const { getNearbyInsights } = await import('../services/nearbyInsights');
       const data = await getNearbyInsights(report.latitude, report.longitude);
+      if (data.failed) {
+        throw new Error('The nearby-places service did not respond. Please try again in a minute.');
+      }
 
       // Recalculate priority based on new nearby risk score
       const priorityInfo = calculatePriority(
@@ -961,18 +1013,18 @@ export default function DashboardPage() {
                     <div className="flex items-center gap-2">
                       <button
                         className="p-1.5 border border-outline-variant rounded-lg bg-white hover:bg-surface-container-high transition-colors disabled:opacity-50"
-                        onClick={() => setCurrentPage(prev => Math.max(prev - 1, 1))}
-                        disabled={currentPage === 1}
+                        onClick={() => setCurrentPage(Math.max(safePage - 1, 1))}
+                        disabled={safePage === 1}
                       >
                         <span className="material-symbols-outlined text-[18px] block">chevron_left</span>
                       </button>
                       <span className="text-xs font-bold px-2">
-                        Page {currentPage} of {totalPages}
+                        Page {safePage} of {totalPages}
                       </span>
                       <button
                         className="p-1.5 border border-outline-variant rounded-lg bg-white hover:bg-surface-container-high transition-colors disabled:opacity-50"
-                        onClick={() => setCurrentPage(prev => Math.min(prev + 1, totalPages))}
-                        disabled={currentPage === totalPages}
+                        onClick={() => setCurrentPage(Math.min(safePage + 1, totalPages))}
+                        disabled={safePage === totalPages}
                       >
                         <span className="material-symbols-outlined text-[18px] block">chevron_right</span>
                       </button>
@@ -1047,7 +1099,7 @@ export default function DashboardPage() {
                   </h3>
                   <div className="flex flex-col gap-5">
                     {['Pothole', 'Garbage Overflow', 'Streetlight Issue', 'Other'].map(type => {
-                      const count = reports.filter(r => (r.issue_type || '').toLowerCase().includes(type.split(' ')[0].toLowerCase())).length;
+                      const count = mainReports.filter(r => (r.issue_type || '').toLowerCase().includes(type.split(' ')[0].toLowerCase())).length;
                       const percentage = totalCount ? Math.round((count / totalCount) * 100) : 0;
                       return (
                         <div key={type} className="flex flex-col gap-1.5">

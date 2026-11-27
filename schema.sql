@@ -1,94 +1,120 @@
--- Create the reports table
+-- =============================================================================
+-- Alokii / Tidy City — database schema + Row Level Security
+-- Safe to run more than once. Run storage_policies.sql afterwards.
+-- =============================================================================
+
+-- ---------- reports table (matches every column the apps read/write) ---------
 CREATE TABLE IF NOT EXISTS public.reports (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    reporter_name TEXT NOT NULL,
-    reporter_phone TEXT NOT NULL,
-    image_url TEXT NOT NULL,
-    description TEXT,
-    latitude NUMERIC NOT NULL,
-    longitude NUMERIC NOT NULL,
-    location_name TEXT,
-    issue_type TEXT NOT NULL, -- 'Pothole', 'Garbage Overflow', 'Streetlight Issue'
-    status TEXT NOT NULL DEFAULT 'Pending', -- 'Pending', 'Resolved', 'Requires Review'
-    ai_label TEXT,
-    ai_confidence NUMERIC,
-    priority_level TEXT NOT NULL DEFAULT 'Medium', -- 'Low', 'Medium', 'High'
-    priority_score NUMERIC NOT NULL DEFAULT 0,
-    repeated_count INTEGER NOT NULL DEFAULT 1,
-    unresolved_days INTEGER NOT NULL DEFAULT 0,
-    is_neglected BOOLEAN NOT NULL DEFAULT false,
-    admin_notes TEXT,
-    resolved_at TIMESTAMPTZ
+    id                    UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    created_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+    reporter_name         TEXT NOT NULL,
+    reporter_phone        TEXT NOT NULL,
+    image_url             TEXT NOT NULL,
+    description           TEXT,
+    latitude              NUMERIC NOT NULL,
+    longitude             NUMERIC NOT NULL,
+    location_name         TEXT,
+    issue_type            TEXT NOT NULL,                       -- 'Pothole', 'Garbage Overflow', 'Streetlight Issue', 'Other'
+    status                TEXT NOT NULL DEFAULT 'Pending',     -- 'Pending', 'In Progress', 'Resolved', 'REVIEW_NEEDED', 'Requires Review'
+    ai_label              TEXT,
+    ai_confidence         NUMERIC,
+    priority_level        TEXT NOT NULL DEFAULT 'Medium Priority', -- 'Low Priority', 'Medium Priority', 'High Priority'
+    priority_score        NUMERIC NOT NULL DEFAULT 0,
+    repeated_count        INTEGER NOT NULL DEFAULT 1,
+    unresolved_days       INTEGER NOT NULL DEFAULT 0,
+    is_neglected          BOOLEAN NOT NULL DEFAULT false,
+    admin_notes           TEXT,
+    resolved_at           TIMESTAMPTZ,
+    road_type             TEXT,                                -- 'Main Road', 'Medium Road', 'Local Road', 'Unknown'
+    issue_severity_score  NUMERIC,
+    road_importance_score NUMERIC,
+    nearby_hospital_count INTEGER,
+    nearby_police_count   INTEGER,
+    nearby_shop_count     INTEGER,
+    nearby_risk_score     NUMERIC
 );
 
--- Enable Row Level Security (RLS)
-ALTER TABLE public.reports ENABLE ROW LEVEL SECURITY;
+-- For databases created from the older schema: add any missing columns.
+ALTER TABLE public.reports ADD COLUMN IF NOT EXISTS road_type             TEXT;
+ALTER TABLE public.reports ADD COLUMN IF NOT EXISTS issue_severity_score  NUMERIC;
+ALTER TABLE public.reports ADD COLUMN IF NOT EXISTS road_importance_score NUMERIC;
+ALTER TABLE public.reports ADD COLUMN IF NOT EXISTS nearby_hospital_count INTEGER;
+ALTER TABLE public.reports ADD COLUMN IF NOT EXISTS nearby_police_count   INTEGER;
+ALTER TABLE public.reports ADD COLUMN IF NOT EXISTS nearby_shop_count     INTEGER;
+ALTER TABLE public.reports ADD COLUMN IF NOT EXISTS nearby_risk_score     NUMERIC;
 
--- Drop existing policies if any
-DROP POLICY IF EXISTS "Allow anonymous insert" ON public.reports;
-DROP POLICY IF EXISTS "Allow anonymous select" ON public.reports;
-DROP POLICY IF EXISTS "Allow anonymous update" ON public.reports;
+-- ---------- indexes ----------------------------------------------------------
+CREATE INDEX IF NOT EXISTS idx_reports_status       ON public.reports(status);
+CREATE INDEX IF NOT EXISTS idx_reports_issue_type   ON public.reports(issue_type);
+CREATE INDEX IF NOT EXISTS idx_reports_created_at   ON public.reports(created_at);
+CREATE INDEX IF NOT EXISTS idx_reports_lat_lng      ON public.reports(latitude, longitude);
 
--- Create policies for public access (Phased growth ready)
-CREATE POLICY "Allow anonymous insert" ON public.reports 
-    FOR INSERT 
-    WITH CHECK (true);
-
-CREATE POLICY "Allow anonymous select" ON public.reports 
-    FOR SELECT 
-    USING (true);
-
-CREATE POLICY "Allow anonymous update" ON public.reports 
-    FOR UPDATE 
-    USING (true);
-
--- Indexing for search, filtering, and geolocation sorting performance
-CREATE INDEX IF NOT EXISTS idx_reports_status ON public.reports(status);
-CREATE INDEX IF NOT EXISTS idx_reports_issue_type ON public.reports(issue_type);
-CREATE INDEX IF NOT EXISTS idx_reports_created_at ON public.reports(created_at);
-CREATE INDEX IF NOT EXISTS idx_reports_latitude_longitude ON public.reports(latitude, longitude);
-
--- Trigger to auto-update updated_at timestamp
-CREATE OR REPLACE FUNCTION update_modified_column()
+-- ---------- updated_at trigger ----------------------------------------------
+CREATE OR REPLACE FUNCTION public.update_modified_column()
 RETURNS TRIGGER AS $$
 BEGIN
     NEW.updated_at = now();
     RETURN NEW;
 END;
-$$ language 'plpgsql';
+$$ LANGUAGE plpgsql;
 
-CREATE OR REPLACE TRIGGER update_reports_modtime
+DROP TRIGGER IF EXISTS update_reports_modtime ON public.reports;
+CREATE TRIGGER update_reports_modtime
     BEFORE UPDATE ON public.reports
     FOR EACH ROW
-    EXECUTE FUNCTION update_modified_column();
+    EXECUTE FUNCTION public.update_modified_column();
 
+-- ---------- who is an admin --------------------------------------------------
+-- Only e-mails listed here are administrators, even if someone manages to
+-- create a Supabase Auth account. Add admins with:
+--   INSERT INTO public.admin_users(email) VALUES ('you@example.com');
+CREATE TABLE IF NOT EXISTS public.admin_users (
+    email TEXT PRIMARY KEY
+);
+ALTER TABLE public.admin_users ENABLE ROW LEVEL SECURITY;  -- no policies = nobody can read it directly
 
--- =========================================================================
--- STORAGE BUCKET POLICIES (Required for image uploads)
--- =========================================================================
+CREATE OR REPLACE FUNCTION public.is_admin()
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+    SELECT EXISTS (
+        SELECT 1 FROM public.admin_users
+        WHERE lower(email) = lower(coalesce(auth.jwt() ->> 'email', ''))
+    );
+$$;
+REVOKE ALL ON FUNCTION public.is_admin() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.is_admin() TO anon, authenticated;
 
--- Drop existing storage policies for report-images to avoid duplicates
-DROP POLICY IF EXISTS "Allow public upload to report-images" ON storage.objects;
-DROP POLICY IF EXISTS "Allow public read from report-images" ON storage.objects;
-DROP POLICY IF EXISTS "Allow public update of report-images" ON storage.objects;
+-- ---------- Row Level Security on reports -----------------------------------
+ALTER TABLE public.reports ENABLE ROW LEVEL SECURITY;
 
--- Policy 1: Allow public uploads (INSERT) to the 'report-images' bucket
-CREATE POLICY "Allow public upload to report-images" 
-ON storage.objects FOR INSERT 
-TO public 
-WITH CHECK (bucket_id = 'report-images');
+-- Remove the old wide-open policies.
+DROP POLICY IF EXISTS "Allow anonymous insert" ON public.reports;
+DROP POLICY IF EXISTS "Allow anonymous select" ON public.reports;
+DROP POLICY IF EXISTS "Allow anonymous update" ON public.reports;
+DROP POLICY IF EXISTS "Public can submit reports" ON public.reports;
+DROP POLICY IF EXISTS "Admins can read reports"   ON public.reports;
+DROP POLICY IF EXISTS "Admins can update reports" ON public.reports;
+DROP POLICY IF EXISTS "Admins can delete reports" ON public.reports;
 
--- Policy 2: Allow public viewing (SELECT) of images in the 'report-images' bucket
-CREATE POLICY "Allow public read from report-images" 
-ON storage.objects FOR SELECT 
-TO public 
-USING (bucket_id = 'report-images');
+-- Citizens (no login) may only SUBMIT a new, sane report. They cannot read,
+-- change or delete anything, so reporter names/phones are never exposed.
+CREATE POLICY "Public can submit reports" ON public.reports
+    FOR INSERT TO anon, authenticated
+    WITH CHECK (
+        status IN ('Pending', 'REVIEW_NEEDED', 'Requires Review')
+        AND latitude  BETWEEN -90  AND 90
+        AND longitude BETWEEN -180 AND 180
+        AND char_length(reporter_name)  BETWEEN 1 AND 100
+        AND char_length(reporter_phone) BETWEEN 7 AND 20
+        AND char_length(coalesce(description, '')) <= 2000
+        AND resolved_at IS NULL
+    );
 
--- Policy 3: Allow updates/overrides (UPDATE) for public uploads if needed
-CREATE POLICY "Allow public update of report-images" 
-ON storage.objects FOR UPDATE 
-TO public 
-USING (bucket_id = 'report-images')
-WITH CHECK (bucket_id = 'report-images');
+CREATE POLICY "Admins can read reports"   ON public.reports FOR SELECT TO authenticated USING (public.is_admin());
+CREATE POLICY "Admins can update reports" ON public.reports FOR UPDATE TO authenticated USING (public.is_admin()) WITH CHECK (public.is_admin());
+CREATE POLICY "Admins can delete reports" ON public.reports FOR DELETE TO authenticated USING (public.is_admin());

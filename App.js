@@ -44,7 +44,7 @@ export default function App() {
       const fileName = `${Date.now()}-${Math.random().toString(36).substring(2, 11)}.${fileExt}`;
       const filePath = `${fileName}`;
 
-      const { data, error } = await supabase.storage
+      const { error } = await supabase.storage
         .from('report-images')
         .upload(filePath, blob, {
           contentType: blob.type || 'image/jpeg',
@@ -92,7 +92,7 @@ export default function App() {
       }
 
       // 4. Insert report record into database
-      const { data, error } = await supabase
+      const { error } = await supabase
         .from('reports')
         .insert([
           {
@@ -105,16 +105,16 @@ export default function App() {
             location_name: reportData.locationName || null,
             issue_type: reportData.issueType,
             status: aiResult.status,
-            priority_level: 'Medium',
+            priority_level: 'Medium Priority',
             ai_label: aiResult.ai_label,
             ai_confidence: aiResult.ai_confidence,
           }
-        ])
-        .select();
+        ]);
+      // (No .select() here: the public app may insert reports but not read them back.)
 
       if (error) throw error;
 
-      console.log('[App] Report inserted successfully:', data);
+      console.log('[App] Report inserted successfully');
 
       // Save data for Success Screen
       setLastSubmittedReport({ ...reportData, aiResult });
@@ -145,7 +145,10 @@ export default function App() {
       case 'Dashboard':
         return (
           <DashboardScreen 
-            onLogout={() => navigateTo('Landing')} 
+            onLogout={async () => {
+              await supabase.auth.signOut();
+              navigateTo('Landing');
+            }}
           />
         );
       case 'ReporterForm':
