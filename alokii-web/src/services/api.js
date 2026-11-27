@@ -1,7 +1,7 @@
 // src/services/api.js
 // Talks to the Flask backend (AI analysis + nearby places proxy).
 
-const backendUrl = () => (import.meta.env.VITE_BACKEND_URL || '').replace(/\/+$/, '');
+const backendUrl = () => (import.meta.env.VITE_BACKEND_URL || 'https://backendalokii.onrender.com').replace(/\/+$/, '');
 
 async function fetchWithTimeout(url, options = {}, ms = 90000) {
   const controller = new AbortController();
