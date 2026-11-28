@@ -116,7 +116,9 @@ export default function DashboardPage() {
   };
 
   const handleNewReport = () => {
-    navigate('/report');
+    // The citizen form lives on the separate public website.
+    const citizenUrl = (import.meta.env.VITE_CITIZEN_URL || 'https://tidycity.vercel.app').replace(/\/+$/, '');
+    window.open(`${citizenUrl}/report`, '_blank', 'noopener,noreferrer');
   };
 
   const commitDelete = async (reportId) => {

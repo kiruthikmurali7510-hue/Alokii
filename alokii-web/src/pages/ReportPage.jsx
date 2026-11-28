@@ -343,13 +343,6 @@ export default function ReportPage() {
           {submitting ? submitStep || 'Submitting…' : '🚀 Submit Report'}
         </button>
       </form>
-      <button 
-        className="admin-login-btn" 
-        onClick={() => navigate('/login')}
-        title="Admin Login"
-      >
-        <span className="material-symbols-outlined" style={{ fontSize: '18px' }}>admin_panel_settings</span>
-      </button>
     </div>
   );
 }
