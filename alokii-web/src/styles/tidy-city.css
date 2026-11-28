@@ -1,0 +1,511 @@
+/* src/styles/tidy-city.css
+   Styles for the one-tap report flow (Home -> Confirm -> Sending -> Done).
+   Ported from the approved design preview. Everything is scoped to .tc-app or to
+   rp-/lc-/tick-/success- class names so it cannot leak into other pages.
+   Note: index.html loads the Tailwind CDN (preflight + forms plugin); the rules at the
+   end of this file keep those resets from changing the inputs. */
+
+.tc-app{position:relative;width:100%;max-width:480px;height:100vh;height:100dvh;margin:0 auto;overflow:hidden;background:#fff;color:#0f172a}
+.tc-app,.tc-app button,.tc-app input,.tc-app textarea{font-family:Inter,system-ui,-apple-system,'Segoe UI',sans-serif}
+@media (min-width:520px){.tc-app{box-shadow:0 0 0 1px #E2E8F0}}
+
+.screen{position:absolute;inset:0;overflow-y:auto;display:none}.screen.on{display:block}
+.rp-confirm{display:block}.rp-card{max-width:none}
+.rp-send-bar{position:absolute;bottom:0}
+.rp-overlay{position:absolute}
+.hidden{display:none!important}
+.brand{display:flex;align-items:center;gap:8px;font-weight:800;color:#1d4ed8;font-size:1.05rem;margin-bottom:28px}
+.brand-dot{width:12px;height:12px;border-radius:50%;background:#10b981}
+.foot{position:absolute;bottom:18px;left:0;right:0;text-align:center;color:#94a3b8;font-size:.8rem}
+.rp-capture{min-height:100%}
+/* src/pages/ReportPage.css */
+.file-input-hidden { display: none; }
+.rp-error { background: #fef2f2; color: #b91c1c; border-radius: 12px; padding: 10px 14px; font-size: 0.95rem; margin: 8px 0 0; }
+
+/* Stage 1 */
+.rp-capture { min-height: 100%; background: linear-gradient(180deg, #eff6ff 0%, #fff 70%); display: flex; flex-direction: column; }
+.rp-back { align-self: flex-start; background: none; border: 0; font-size: 2.2rem; color: #334155; padding: 8px 18px; cursor: pointer; }
+.rp-capture-body { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 0 28px 60px; gap: 6px; }
+.rp-capture-body h1 { font-size: 2rem; font-weight: 800; color: #0f172a; margin: 0; }
+.rp-capture-body p { color: #64748b; margin: 0 0 36px; font-size: 1.05rem; }
+.rp-camera { position: relative; width: 210px; height: 210px; border-radius: 50%; background: linear-gradient(145deg, #3b82f6, #1d4ed8); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; cursor: pointer; box-shadow: 0 18px 40px rgba(37, 99, 235, 0.35); -webkit-tap-highlight-color: transparent; }
+.rp-camera:active { transform: scale(0.97); }
+.rp-camera-label { color: #fff; font-weight: 700; font-size: 1.1rem; }
+.rp-camera-pulse { position: absolute; inset: 0; border-radius: 50%; border: 3px solid #3b82f6; animation: rp-pulse 2.2s ease-out infinite; }
+@keyframes rp-pulse { 0% { transform: scale(1); opacity: 0.6; } 100% { transform: scale(1.35); opacity: 0; } }
+.rp-gallery { margin-top: 28px; color: #475569; text-decoration: underline; cursor: pointer; font-size: 0.95rem; }
+
+/* Stage 2 */
+.rp-confirm { min-height: 100%; background: #f1f5f9; display: flex; justify-content: center; }
+.rp-card { width: 100%; max-width: 480px; background: #fff; padding: 0 0 110px; position: relative; }
+.rp-photo { position: relative; aspect-ratio: 4 / 3; background: #0f172a; overflow: hidden; }
+.rp-photo img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.rp-retake { position: absolute; top: 12px; right: 12px; background: rgba(15, 23, 42, 0.7); color: #fff; border: 0; border-radius: 999px; padding: 8px 16px; font-size: 0.9rem; cursor: pointer; }
+.rp-scan { position: absolute; left: 0; right: 0; height: 70px; background: linear-gradient(180deg, rgba(96,165,250,0) 0%, rgba(96,165,250,0.55) 100%); border-bottom: 3px solid #93c5fd; animation: rp-scan 1.6s ease-in-out infinite; }
+@keyframes rp-scan { 0% { top: -70px; } 100% { top: 100%; } }
+
+.rp-ai { display: flex; align-items: center; gap: 14px; margin: 16px 16px 0; padding: 16px; border-radius: 18px; background: #f8fafc; color: #334155; animation: rp-in 0.4s ease-out both; }
+.rp-ai.found { background: #ecfdf5; border: 1.5px solid #6ee7b7; }
+.rp-ai-text { display: flex; flex-direction: column; gap: 2px; flex: 1; }
+.rp-ai-text strong { font-size: 1.15rem; color: #064e3b; }
+.rp-ai.neutral .rp-ai-text strong { color: #0f172a; }
+.rp-ai-text span { color: #047857; font-size: 0.92rem; }
+.rp-ai.neutral .rp-ai-text span { color: #64748b; }
+@keyframes rp-in { from { opacity: 0; transform: translateY(8px) scale(0.98); } to { opacity: 1; transform: none; } }
+.rp-ai-tick { width: 44px; height: 44px; flex: none; overflow: visible; }
+.rp-ai-tick circle { fill: #10b981; transform-origin: 20px 20px; animation: rp-disc 0.45s cubic-bezier(0.2, 1.4, 0.4, 1) both; }
+.rp-ai-tick path { fill: none; stroke: #fff; stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 30; stroke-dashoffset: 30; animation: rp-draw 0.35s ease-out 0.35s forwards; }
+@keyframes rp-disc { from { transform: scale(0); } to { transform: scale(1); } }
+@keyframes rp-draw { to { stroke-dashoffset: 0; } }
+.rp-meter { height: 6px; background: #bbf7d0; border-radius: 999px; overflow: hidden; margin-top: 6px; }
+.rp-meter i { display: block; height: 100%; background: #10b981; border-radius: 999px; animation: rp-fill 0.9s ease-out 0.3s both; transform-origin: left; }
+@keyframes rp-fill { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+.rp-dots { display: inline-flex; gap: 5px; }
+.rp-dots i { width: 8px; height: 8px; border-radius: 50%; background: #3b82f6; animation: rp-bounce 1s infinite; }
+.rp-dots i:nth-child(2) { animation-delay: 0.15s; } .rp-dots i:nth-child(3) { animation-delay: 0.3s; }
+@keyframes rp-bounce { 0%, 80%, 100% { transform: scale(0.6); opacity: 0.5; } 40% { transform: scale(1); opacity: 1; } }
+
+.rp-loc { padding: 12px 16px 0; }
+.chip { display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 999px; font-size: 0.92rem; font-weight: 600; }
+.chip-ok { background: #dcfce7; color: #166534; }
+.chip-wait { background: #eff6ff; color: #1d4ed8; }
+.mini-spin { width: 14px; height: 14px; border: 2px solid #bfdbfe; border-top-color: #2563eb; border-radius: 50%; animation: rp-rot 0.8s linear infinite; }
+@keyframes rp-rot { to { transform: rotate(360deg); } }
+.rp-loc-fail { background: #fffbeb; border-radius: 14px; padding: 12px 14px; color: #92400e; }
+.rp-loc-fail p { margin: 0 0 8px; font-size: 0.95rem; }
+.rp-loc-actions { display: flex; gap: 8px; }
+.rp-small { background: #2563eb; color: #fff; border: 0; border-radius: 10px; padding: 8px 14px; font-size: 0.9rem; cursor: pointer; }
+.rp-small.ghost { background: #fff; color: #92400e; border: 1px solid #fcd34d; }
+.coords-row { display: flex; gap: 8px; margin-top: 10px; }
+.coords-row input { flex: 1; min-width: 0; padding: 10px; border: 1px solid #cbd5e1; border-radius: 10px; font-size: 1rem; }
+
+.rp-field { display: block; padding: 18px 16px 0; }
+.rp-field span { display: block; font-size: 0.9rem; color: #64748b; margin-bottom: 6px; }
+.rp-field input { width: 100%; box-sizing: border-box; padding: 14px; border: 1.5px solid #cbd5e1; border-radius: 14px; font-size: 1.1rem; }
+.rp-field input:focus, .rp-note:focus { outline: none; border-color: #2563eb; box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.15); }
+.rp-note-link { background: none; border: 0; color: #2563eb; padding: 14px 16px 0; font-size: 0.95rem; cursor: pointer; }
+.rp-note { display: block; width: calc(100% - 32px); box-sizing: border-box; margin: 14px 16px 0; padding: 12px; border: 1.5px solid #cbd5e1; border-radius: 14px; font-size: 1rem; font-family: inherit; }
+.rp-card > .rp-error { margin: 12px 16px 0; }
+
+.rp-send-bar { position: fixed; left: 0; right: 0; bottom: 0; display: flex; justify-content: center; padding: 14px 16px calc(14px + env(safe-area-inset-bottom)); background: linear-gradient(180deg, rgba(255,255,255,0), #fff 40%); pointer-events: none; }
+.rp-send { pointer-events: auto; width: 100%; max-width: 448px; min-height: 58px; border: 0; border-radius: 18px; background: #2563eb; color: #fff; font-size: 1.1rem; font-weight: 700; cursor: pointer; box-shadow: 0 10px 24px rgba(37, 99, 235, 0.35); }
+.rp-send:disabled { background: #93c5fd; box-shadow: none; cursor: default; }
+.rp-send:not(:disabled):active { transform: scale(0.98); }
+
+/* Sending overlay */
+.rp-overlay { position: fixed; inset: 0; background: rgba(255, 255, 255, 0.96); display: flex; align-items: center; justify-content: center; z-index: 50; animation: rp-in 0.25s ease-out both; }
+.rp-overlay-card { width: 100%; max-width: 340px; padding: 24px; text-align: center; }
+.rp-overlay h2 { font-size: 1.35rem; color: #0f172a; margin: 18px 0 20px; }
+.rp-bigspin { width: 64px; height: 64px; margin: 0 auto; border: 5px solid #dbeafe; border-top-color: #2563eb; border-radius: 50%; animation: rp-rot 0.9s linear infinite; }
+.rp-overlay ul { list-style: none; padding: 0; margin: 0; text-align: left; }
+.rp-overlay li { display: flex; align-items: center; gap: 12px; padding: 9px 0; color: #94a3b8; font-size: 1rem; transition: color 0.3s; }
+.rp-overlay li.active { color: #1d4ed8; font-weight: 600; }
+.rp-overlay li.done { color: #047857; }
+.rp-step-dot { width: 24px; height: 24px; border-radius: 50%; border: 2px solid currentColor; display: inline-flex; align-items: center; justify-content: center; font-size: 0.8rem; color: #fff; flex: none; }
+.rp-overlay li.done .rp-step-dot { background: #10b981; border-color: #10b981; }
+.rp-hint { color: #94a3b8; font-size: 0.85rem; margin-top: 16px; }
+
+@media (prefers-reduced-motion: reduce) { .rp-camera-pulse, .rp-scan, .rp-dots i { animation: none; } }
+/* src/pages/SuccessPage.css */
+.success-container {
+  min-height: 100%;
+  background: linear-gradient(160deg, #ecfdf5 0%, #d1fae5 100%);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 24px;
+}
+.success-card {
+  background: #fff;
+  border-radius: 28px;
+  padding: 44px 28px 32px;
+  max-width: 420px;
+  width: 100%;
+  text-align: center;
+  box-shadow: 0 24px 70px rgba(5, 150, 105, 0.18);
+  animation: card-in 0.5s cubic-bezier(0.2, 0.9, 0.3, 1) both;
+}
+@keyframes card-in { from { opacity: 0; transform: translateY(24px) scale(0.97); } to { opacity: 1; transform: none; } }
+
+/* Animated tick */
+.tick-wrap { position: relative; width: 132px; height: 132px; margin: 0 auto 22px; }
+.tick-svg { position: relative; width: 132px; height: 132px; overflow: visible; }
+.tick-disc {
+  fill: #10b981; transform-origin: 60px 60px;
+  animation: disc-pop 0.55s cubic-bezier(0.2, 1.4, 0.4, 1) 0.1s both;
+}
+.tick-mark {
+  fill: none; stroke: #fff; stroke-width: 9; stroke-linecap: round; stroke-linejoin: round;
+  stroke-dasharray: 80; stroke-dashoffset: 80;
+  animation: tick-draw 0.45s ease-out 0.55s forwards;
+}
+@keyframes disc-pop { from { transform: scale(0); } to { transform: scale(1); } }
+@keyframes tick-draw { to { stroke-dashoffset: 0; } }
+.tick-ring {
+  position: absolute; inset: 6px; border-radius: 50%;
+  border: 3px solid #10b981; opacity: 0;
+  animation: ring-out 1.1s ease-out 0.6s both;
+}
+.tick-ring.ring-b { animation-delay: 0.85s; }
+@keyframes ring-out { 0% { opacity: 0.55; transform: scale(0.9); } 100% { opacity: 0; transform: scale(1.55); } }
+.spark {
+  position: absolute; left: 50%; top: 50%; width: 9px; height: 9px; border-radius: 50%;
+  background: #34d399; opacity: 0;
+  animation: spark-out 0.9s ease-out 0.75s both;
+}
+.spark.s2, .spark.s5 { background: #fbbf24; width: 7px; height: 7px; }
+.spark.s3 { background: #60a5fa; }
+.spark.s1 { --dx: 0px;   --dy: -78px; }
+.spark.s2 { --dx: 68px;  --dy: -40px; }
+.spark.s3 { --dx: 68px;  --dy: 42px; }
+.spark.s4 { --dx: 0px;   --dy: 80px; }
+.spark.s5 { --dx: -68px; --dy: 42px; }
+.spark.s6 { --dx: -68px; --dy: -40px; }
+@keyframes spark-out {
+  0% { opacity: 1; transform: translate(-50%, -50%) scale(0.4); }
+  100% { opacity: 0; transform: translate(calc(-50% + var(--dx)), calc(-50% + var(--dy))) scale(1); }
+}
+
+.success-title {
+  font-size: 1.9rem; font-weight: 800; color: #064e3b; margin: 0 0 8px;
+  animation: fade-up 0.5s ease-out 0.8s both;
+}
+.success-message {
+  color: #475569; font-size: 1rem; line-height: 1.5; margin: 0 0 22px;
+  animation: fade-up 0.5s ease-out 0.9s both;
+}
+@keyframes fade-up { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+
+.receipt {
+  background: #f8fafc; border-radius: 16px; padding: 6px 16px; margin-bottom: 24px;
+  text-align: left; animation: fade-up 0.5s ease-out 1s both;
+}
+.receipt-row { display: flex; justify-content: space-between; align-items: center; padding: 12px 0; font-size: 0.95rem; color: #64748b; }
+.receipt-row + .receipt-row { border-top: 1px solid #e2e8f0; }
+.receipt-row strong { color: #0f172a; }
+.mono { font-family: ui-monospace, Menlo, Consolas, monospace; letter-spacing: 0.05em; }
+.pill { background: #d1fae5; color: #047857 !important; padding: 3px 12px; border-radius: 999px; font-size: 0.85rem; }
+
+.success-buttons { display: flex; flex-direction: column; gap: 10px; animation: fade-up 0.5s ease-out 1.1s both; }
+.btn-primary {
+  background: #2563eb; color: #fff; border: 0; border-radius: 16px; min-height: 56px;
+  font-size: 1.05rem; font-weight: 700; cursor: pointer;
+}
+.btn-primary:active { transform: scale(0.98); }
+.btn-link { background: none; border: 0; color: #475569; font-size: 1rem; padding: 10px; cursor: pointer; }
+
+@media (prefers-reduced-motion: reduce) {
+  .success-card *, .success-card { animation-duration: 0.01s !important; animation-delay: 0s !important; }
+  .tick-mark { stroke-dashoffset: 0; }
+}
+
+/* preview overrides (must come last) */
+.screen:not(.on){display:none!important}
+.screen.on{display:block!important}
+.screen.on.rp-capture{display:flex!important}
+.screen.on.success-container{display:flex!important}
+.tc-app .rp-send-bar{position:absolute!important;bottom:0!important;left:0;right:0}
+.tc-app .rp-overlay{position:absolute!important;inset:0}
+.tc-app .rp-overlay.hidden{display:none!important}
+.tc-app .rp-card{min-height:100%}
+
+/* From Uiverse.io by Maximinodotpy - https://uiverse.io/Maximinodotpy/thin-sheep-13
+   MIT License, Copyright (c) Maximinodotpy (Maxim Maeder) */
+.float-input-group{font-family:'Segoe UI',sans-serif;margin:1em 16px 0 16px;position:relative}
+.float-input-group input{font-size:100%;padding:.8em;outline:none;border:2px solid rgb(200,200,200);background-color:#fff;color:#0f172a;caret-color:#1d4ed8;-webkit-text-fill-color:#0f172a;color-scheme:light;border-radius:20px;width:100%;box-sizing:border-box}
+.float-input-group label{font-size:100%;position:absolute;left:0;padding:.8em;margin-left:.5em;pointer-events:none;transition:all .3s ease;color:rgb(100,100,100)}
+.float-input-group :is(input:focus,input:valid)~label{transform:translateY(-50%) scale(.9);margin:0;margin-left:1.3em;padding:.4em;background-color:#fff}
+.float-input-group :is(input:focus,input:valid){border-color:rgb(150,150,200)}
+
+/* send button pinned; only the form scrolls; note box grows with text */
+.screen.rp-confirm{overflow:hidden!important}
+.tc-app .rp-card{height:100%;overflow-y:auto;padding-bottom:120px;min-height:0}
+.tc-app .rp-send-bar{z-index:5}
+.rp-note{resize:none;overflow:hidden;min-height:48px;max-height:180px;line-height:1.4}
+
+.rp-loc .loc-row{display:flex;align-items:center;gap:10px;min-height:36px}
+.rp-loc .chip-ok{min-width:0;flex:0 1 auto;max-width:100%;gap:7px;padding:8px 14px 8px 11px}
+.rp-loc .chip-ok .pin{flex:none}
+.rp-loc .chip-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rp-loc .wrong{flex:none;background:none;border:0;color:#2563eb;font-size:.85rem;padding:6px 2px;cursor:pointer}
+
+/* full-width location card */
+.rp-loc .loc-card{display:flex;align-items:center;gap:12px;width:100%;box-sizing:border-box;padding:12px 14px;border-radius:16px;font:inherit;text-align:left;border:1.5px solid #bbf7d0;background:#f0fdf4;color:#14532d;cursor:pointer;min-height:64px}
+.rp-loc .loc-card.wait{background:#f1f5f9;border-color:#e2e8f0;color:#475569;cursor:default}
+.rp-loc .loc-card.ok:active{background:#dcfce7}
+.rp-loc .lc-ico{flex:none;width:40px;height:40px;border-radius:50%;background:#dcfce7;display:flex;align-items:center;justify-content:center}
+.rp-loc .wait .lc-ico{background:#e2e8f0}
+.rp-loc .lc-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.rp-loc .lc-label{font-size:.72rem;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:#4d7c5f}
+.rp-loc .wait .lc-label{color:#94a3b8}
+.rp-loc .lc-street{font-size:.94rem;line-height:1.25;font-weight:700;color:#14532d;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-word}
+.rp-loc .wait .lc-street{color:#475569}
+.rp-loc .lc-change{flex:none;display:inline-flex;align-items:center;gap:1px;color:#2563eb;font-size:.85rem;font-weight:600}
+
+/* compact one-line location bar (overrides the card sizing) */
+.rp-loc .loc-card{min-height:44px;height:44px;padding:0 12px;border-radius:12px;gap:10px;border-width:1px}
+.rp-loc .lc-ico{width:20px;height:20px;background:none;border-radius:0}
+.rp-loc .wait .lc-ico{background:none}
+.rp-loc .lc-label{display:none}
+.rp-loc .lc-street{font-size:.92rem;line-height:1.2;display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;-webkit-line-clamp:unset}
+.rp-loc .lc-bars{flex:none}
+.rp-loc .lc-change{font-size:.85rem;padding-left:10px;border-left:1px solid #bbf7d0;height:20px;display:inline-flex;align-items:center}
+.rp-loc .mini-spin{width:16px;height:16px}
+@media (max-width:340px){.rp-loc .lc-bars{display:none}}
+
+/* tighter location bar */
+.rp-loc{padding:8px 16px 0!important}
+.rp-loc .loc-card{min-height:36px;height:36px;padding:0 10px;border-radius:10px;gap:8px}
+.rp-loc .lc-ico{width:18px;height:18px}.rp-loc .lc-ico svg{width:18px;height:18px}
+.rp-loc .lc-street{font-size:.88rem}
+.rp-loc .lc-bars{width:16px;height:12px}
+.rp-loc .lc-change{font-size:.82rem;height:16px;padding-left:8px}
+.rp-loc .mini-spin{width:14px;height:14px}
+.rp-ai{margin-top:12px}
+.float-input-group{margin-top:.75em}
+
+/* compact detection card + location bar */
+.rp-ai{position:relative;overflow:hidden;height:46px;padding:0 14px;margin:10px 16px 0;gap:10px;border-radius:12px;align-items:center}
+.rp-ai-text{flex:1;min-width:0;display:block}
+.rp-ai-text strong{font-size:.98rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+.rp-ai-tick{width:26px;height:26px}
+.rp-ai-tick.info circle{fill:#94a3b8}
+.rp-ai-tick.info path{stroke-width:3.6}
+.ai-pct{flex:none;font-size:.85rem;font-weight:700;color:#047857}
+.ai-pct.muted{color:#64748b;font-weight:600}
+.rp-ai .rp-meter{position:absolute;left:0;right:0;bottom:0;height:3px;margin:0;border-radius:0;background:#bbf7d0}
+.rp-ai.checking strong{font-size:.95rem}
+.rp-loc{padding:8px 16px 0}
+.rp-loc .loc-card{height:38px;min-height:38px;padding:0 12px;gap:8px}
+.rp-loc .lc-change{height:18px;padding-left:8px}
+.rp-loc .lc-street{font-size:.9rem}
+.rp-field{padding-top:12px}
+.float-input-group{margin-top:.8em}
+
+/* detection = badge on the photo; location = plain line under it */
+.rp-photo .rp-ai{position:absolute;left:12px;bottom:12px;right:auto;height:34px;margin:0;padding:0 14px 0 7px;gap:8px;border-radius:999px;background:rgba(10,22,48,.78);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);border:0;color:#fff;max-width:calc(100% - 24px);animation:rp-in .4s ease-out both}
+.rp-photo .rp-ai.found{background:rgba(10,22,48,.78);border:0}
+.rp-photo .rp-ai .rp-ai-tick{width:22px;height:22px}
+.rp-photo .rp-ai .rp-ai-text strong{color:#fff;font-size:.88rem;font-weight:700}
+.rp-photo .rp-ai .ai-pct{color:#6ee7b7;font-size:.82rem;font-weight:700}
+.rp-photo .rp-ai .ai-pct.muted{color:#cbd5e1}
+.rp-photo .rp-ai .rp-meter{height:2px;background:rgba(255,255,255,.18)}
+.rp-photo .rp-ai .rp-meter i{background:#34d399}
+.rp-photo .rp-ai.checking{background:rgba(10,22,48,.78);padding-left:12px}
+.rp-photo .rp-ai.checking strong{color:#fff;font-size:.88rem}
+.rp-photo .rp-ai .rp-dots i{background:#93c5fd}
+.rp-photo .rp-ai-tick.info circle{fill:#94a3b8}
+.rp-loc{padding:0 16px}
+.rp-loc .loc-card{background:none;border:0;border-bottom:1px solid #e5e9f0;border-radius:0;height:46px;min-height:46px;padding:0;color:#0f172a}
+.rp-loc .loc-card.wait{background:none;border-color:#e5e9f0}
+.rp-loc .loc-card.ok:active{background:#f8fafc}
+.rp-loc .lc-street,.rp-loc .wait .lc-street{color:#0f172a}
+.rp-loc .wait .lc-street{color:#64748b;font-weight:600}
+.rp-loc .lc-change{border-left:0;padding-left:0}
+.rp-loc .rp-loc-fail{margin-top:10px}
+
+/* calmer colours for the badge + detection animation */
+.rp-photo .rp-ai,.rp-photo .rp-ai.found,.rp-photo .rp-ai.checking,.rp-photo .rp-ai.neutral{background:rgba(255,255,255,.95);color:#111827;box-shadow:0 1px 3px rgba(0,0,0,.18)}
+.rp-photo .rp-ai .rp-ai-text strong,.rp-photo .rp-ai.checking strong{color:#111827}
+.rp-photo .rp-ai .ai-pct{color:#6b7280;font-weight:600}
+.rp-photo .rp-ai .ai-pct.muted{color:#6b7280}
+.rp-photo .rp-ai .rp-meter{display:none}
+.rp-photo .rp-ai .rp-dots i{background:#9ca3af}
+.rp-photo .rp-ai-tick circle{fill:#16a34a}
+.rp-photo .rp-ai-tick.info circle{fill:#9ca3af}
+.rp-photo .rp-ai.pending{opacity:0;animation:none}
+.rp-photo .rp-ai.pop{animation:ai-pop .35s cubic-bezier(.2,1.2,.4,1) both}
+@keyframes ai-pop{from{opacity:0;transform:scale(.85)}to{opacity:1;transform:none}}
+.rp-scan{background:linear-gradient(180deg,rgba(255,255,255,0),rgba(255,255,255,.4));border-bottom:2px solid rgba(255,255,255,.9)}
+.rp-frame{position:absolute;box-sizing:border-box;border:2px solid #fff;border-radius:12px;pointer-events:none;z-index:2;box-shadow:0 0 0 600px rgba(10,22,48,.32);opacity:0}
+.rp-frame.lock{opacity:1;animation:frame-lock .5s cubic-bezier(.2,1,.3,1) both}
+@keyframes frame-lock{from{transform:scale(1.35);opacity:0}to{transform:scale(1);opacity:1}}
+.rp-frame.morph{opacity:1;border-radius:999px;border-color:transparent;background:rgba(255,255,255,.95);box-shadow:0 0 0 600px rgba(10,22,48,0);transition:left .5s cubic-bezier(.65,0,.35,1),top .5s cubic-bezier(.65,0,.35,1),width .5s cubic-bezier(.65,0,.35,1),height .5s cubic-bezier(.65,0,.35,1),border-radius .5s,background .5s,border-color .5s,box-shadow .5s}
+.rp-frame.gone{opacity:0;transition:opacity .25s}
+.rp-frame.hidden{display:none}
+
+/* detection moment: a tick pops in at the centre, then grows into the badge (works on any photo) */
+.rp-frame{border:0;border-radius:50%;background:rgba(255,255,255,.96);box-shadow:0 2px 14px rgba(0,0,0,.25);display:flex;align-items:center;justify-content:center;opacity:0}
+.rp-frame svg{display:block;transition:opacity .25s}
+.rp-frame svg path{stroke-dasharray:30;stroke-dashoffset:30;animation:tick-in .35s ease-out .25s forwards}
+@keyframes tick-in{to{stroke-dashoffset:0}}
+.rp-frame.lock{opacity:1;animation:dot-pop .45s cubic-bezier(.2,1.4,.4,1) both}
+@keyframes dot-pop{from{transform:scale(.3);opacity:0}to{transform:scale(1);opacity:1}}
+.rp-frame.morph{border-radius:999px;box-shadow:0 1px 3px rgba(0,0,0,.18)}
+.rp-frame.morph svg{opacity:0}
+
+/* note field styled like the other floating inputs */
+.float-input-group input,.float-input-group textarea{line-height:1.2}
+.float-input-group textarea{font-family:inherit;font-size:100%;padding:.8em;outline:none;border:2px solid rgb(200,200,200);background-color:#fff;color:#0f172a;caret-color:#1d4ed8;color-scheme:light;border-radius:20px;width:100%;box-sizing:border-box;display:block;resize:none;overflow:hidden;min-height:calc(1.2em + 1.6em + 4px);max-height:180px}
+.float-input-group :is(textarea:focus,textarea:valid)~label{transform:translateY(-50%) scale(.9);margin:0;margin-left:1.3em;padding:.4em;background-color:#fff}
+.float-input-group :is(textarea:focus,textarea:valid){border-color:rgb(150,150,200)}
+.float-input-group.note-group label{line-height:1.2}
+.float-input-group label{top:0}
+
+.note-add{display:flex;align-items:center;justify-content:center;gap:6px;width:calc(100% - 32px);margin:12px 16px 0;height:40px;border:1.5px dashed #cbd5e1;border-radius:20px;background:#fff;color:#64748b;font:inherit;font-size:.92rem;font-weight:600;cursor:pointer}
+.note-add:active{background:#f8fafc}
+.note-add.hidden{display:none}
+
+/* keep floated labels from touching the field above */
+.float-input-group{margin-top:1.45em}
+.float-input-group :is(input:focus,input:valid,textarea:focus,textarea:valid)~label{padding:.12em .4em;line-height:1.2}
+.note-add{margin-top:14px}
+.float-input-group{margin-top:.82em}
+.note-add{margin-top:12px}
+
+/* ===== consistency pass: 4 type sizes, 1 radius, tokens, 4-pt spacing ===== */
+.tc-app{--ink:#0F172A;--muted:#64748B;--line:#E2E8F0;--blue:#2563EB;--green:#16A34A;--tint:#F0FDF4}
+.tc-app,.tc-app button,.tc-app input,.tc-app textarea{font-family:Inter,system-ui,sans-serif}
+/* type scale: 13 / 16 / 18 / 32 */
+.tc-app .foot,.tc-app .ai-pct,.tc-app .rp-retake,.tc-app .lc-change,.tc-app .pill,.tc-app .rp-hint,.tc-app .mono{font-size:13px!important}
+.tc-app .rp-capture-body p,.tc-app .rp-gallery,.tc-app .rp-ai-text strong,.tc-app .rp-ai.checking strong,.tc-app .lc-street,.tc-app .success-message,.tc-app .receipt-row,.tc-app .btn-link,.tc-app .rp-overlay li,.tc-app .rp-loc-fail p,.tc-app .rp-small,.tc-app .rp-error,.tc-app .note-add,.tc-app .brand,.tc-app .rp-step-dot{font-size:16px!important}
+.tc-app .float-input-group input,.tc-app .float-input-group textarea,.tc-app .float-input-group label{font-size:16px!important}
+.tc-app .rp-send,.tc-app .btn-primary,.tc-app .rp-camera-label,.tc-app .rp-overlay h2{font-size:18px!important}
+.tc-app .rp-capture-body h1,.tc-app .success-title{font-size:32px!important;line-height:1.15}
+/* one corner radius for every rectangle: 16 */
+.tc-app .rp-photo,.tc-app .float-input-group input,.tc-app .float-input-group textarea,.tc-app .note-add,.tc-app .rp-send,.tc-app .btn-primary,.tc-app .success-card,.tc-app .receipt,.tc-app .rp-loc-fail,.tc-app .rp-small,.tc-app .rp-error{border-radius:16px!important}
+/* colour tokens: ink, muted, line, one blue, one green */
+.tc-app,.tc-app .rp-ai-text strong,.tc-app .lc-street,.tc-app .success-title,.tc-app .receipt-row strong,.tc-app .rp-capture-body h1,.tc-app .brand{color:var(--ink)!important}
+.tc-app .rp-capture-body p,.tc-app .rp-gallery,.tc-app .success-message,.tc-app .receipt-row,.tc-app .btn-link,.tc-app .ai-pct,.tc-app .rp-hint,.tc-app .note-add,.tc-app .foot,.tc-app .rp-overlay li,.tc-app .float-input-group label{color:var(--muted)!important}
+.tc-app .lc-change,.tc-app .rp-note-link{color:var(--blue)!important}
+.tc-app .rp-send,.tc-app .btn-primary,.tc-app .rp-camera{background:var(--blue)!important}
+.tc-app .rp-camera-pulse{border-color:var(--blue)!important}
+.tc-app .rp-overlay li.active{color:var(--blue)!important}
+.tc-app .rp-overlay li.done{color:var(--green)!important}
+.tc-app .tick-disc,.tc-app .rp-ai-tick circle,.tc-app .rp-overlay li.done .rp-step-dot{fill:var(--green)}
+.tc-app .rp-overlay li.done .rp-step-dot{background:var(--green)!important;border-color:var(--green)!important}
+.tc-app .tick-ring{border-color:var(--green)!important}
+.tc-app .rp-ai-tick.info circle{fill:var(--muted)!important}
+.tc-app .success-container{background:#F8FAFC!important}
+.tc-app .pill{background:#DCFCE7!important;color:var(--ink)!important}
+.tc-app .loc-card.ok,.tc-app .loc-card.wait{background:none!important;border-color:var(--line)!important}
+.tc-app .rp-meter{display:none}
+.tc-app .rp-loc-fail{background:#FFFBEB!important;color:var(--ink)!important;border:0!important}
+.tc-app .rp-loc-fail p{color:var(--ink)!important}
+.tc-app .rp-small{background:var(--blue)!important;color:#fff!important}
+.tc-app .rp-small.ghost{background:#fff!important;color:var(--ink)!important;border:1px solid var(--line)!important}
+/* fewer borders: inputs keep one, everything else relies on fill and space */
+.tc-app .float-input-group input,.tc-app .float-input-group textarea{border:1.5px solid #CBD5E1!important}
+.tc-app .float-input-group :is(input:focus,input:valid,textarea:focus,textarea:valid){border-color:var(--blue)!important}
+.tc-app .float-input-group :is(input:focus,input:valid,textarea:focus,textarea:valid)~label{color:var(--blue)!important}
+.tc-app .note-add{border:0!important;background:#F1F5F9!important}
+.tc-app .success-card{border:0!important;box-shadow:none!important}
+.tc-app .receipt{background:#F8FAFC!important;border:0!important}
+.tc-app .receipt-row+.receipt-row{border-top:0!important}
+.tc-app .loc-card{border-width:0 0 1px 0!important}
+/* spacing on a 4-pt scale: 4 / 8 / 12 / 16 / 24 */
+.tc-app .float-input-group{margin:12px 16px 0!important}
+.tc-app .note-add{margin:12px 16px 0!important;width:calc(100% - 32px)!important}
+.tc-app .rp-loc{padding:0 16px!important}
+.tc-app .rp-send-bar{padding:12px 16px calc(12px + env(safe-area-inset-bottom))!important}
+.tc-app .success-card{padding:32px 24px 24px!important}
+.tc-app .receipt{padding:4px 16px!important;margin-bottom:24px!important}
+.tc-app .receipt-row{padding:12px 0!important}
+.tc-app .success-message{margin:0 0 24px!important}
+.tc-app .tick-wrap{margin-bottom:24px!important}
+.tc-app .rp-photo .rp-ai{left:16px!important;bottom:16px!important}
+.tc-app .rp-retake{top:16px!important;right:16px!important}
+.tc-app .rp-capture-body p{margin:8px 0 32px!important}
+.tc-app .brand-dot{background:#16A34A!important}
+.tc-app .rp-photo .rp-ai .rp-ai-text strong,.tc-app .rp-photo .rp-ai.checking strong{color:#0F172A!important}
+.tc-app .rp-ai .rp-ai-text strong{white-space:nowrap}
+.tc-app .lc-change{font-size:16px!important;font-weight:600;gap:2px;border-left:0!important;padding-left:12px!important;height:auto!important}
+.tc-app .lc-bars{display:none!important}
+@media (max-width:340px){.tc-app .lc-change svg{display:none}.tc-app .lc-change{padding-left:8px!important}.tc-app .loc-card{gap:8px}}
+
+.tc-app .lc-acc{flex:none;display:inline-flex;align-items:center;gap:4px;color:#64748B;font-size:13px;font-weight:600}
+.tc-app .lc-acc.weak{color:#B45309}
+.tc-app .lc-acc-txt{font-size:13px}
+@media (max-width:340px){.tc-app .lc-acc-txt{display:none}}
+
+.tc-app .lc-acc:not(.weak) .lc-acc-txt{display:none}
+.tc-app .lc-acc.weak ~ .lc-change svg{display:none}
+.tc-app .lc-acc.weak ~ .lc-change{padding-left:4px!important}
+
+.tc-app .lc-change svg{display:none!important}
+.tc-app .loc-card{gap:8px!important}
+.tc-app .lc-change{padding-left:4px!important;flex:none}
+.tc-app .lc-acc{margin-left:auto;padding-left:4px}
+.tc-app .lc-body{flex:0 1 auto;min-width:0}
+
+/* live GPS pulse behind the pin; crosshair icon replaced */
+.tc-app .lc-acc svg{display:none!important}
+.tc-app .lc-acc:not(.weak){display:none!important}
+.tc-app .loc-card.ok .lc-ico{position:relative;overflow:visible}
+.tc-app .loc-card.ok .lc-ico svg{position:relative;z-index:1}
+.tc-app .loc-card.ok .lc-ico::before,.tc-app .loc-card.ok .lc-ico::after{content:"";position:absolute;left:50%;top:50%;width:20px;height:20px;margin:-10px 0 0 -10px;border-radius:50%;background:#16A34A;opacity:0;animation:gps-ping 2.4s ease-out infinite}
+.tc-app .loc-card.ok .lc-ico::after{animation-delay:1.2s}
+.tc-app .loc-card.ok.weak .lc-ico::before,.tc-app .loc-card.ok.weak .lc-ico::after{background:#D97706}
+@keyframes gps-ping{0%{transform:scale(.5);opacity:.38}100%{transform:scale(2.1);opacity:0}}
+@media (prefers-reduced-motion:reduce){.tc-app .loc-card.ok .lc-ico::before,.tc-app .loc-card.ok .lc-ico::after{animation:none;opacity:.18;transform:scale(1.6)}}
+
+.tc-app .lc-change{margin-left:auto}
+.tc-app .lc-acc.weak ~ .lc-change{margin-left:0}
+.tc-app .lc-acc.weak{margin-left:auto}
+
+.tc-app .rp-loc .float-input-group.landmark{margin:12px 0 0!important}
+.tc-app .loc-card.warn{background:none!important;border-color:var(--line)!important}
+.tc-app .loc-card.warn .lc-street{color:#0F172A}
+.tc-app .loc-card.warn .lc-change{background:none;border:0;font:inherit;font-size:16px!important;font-weight:600;color:#2563EB;cursor:pointer;margin-left:auto}
+.tc-app .loc-card.warn .lc-ico{background:none}
+
+/* subtle GPS lock: two gentle pulses when found, then a faint static halo (no constant blinking) */
+.tc-app .loc-card.ok .lc-ico::before{width:20px;height:20px;margin:-10px 0 0 -10px;background:#16A34A;opacity:0;animation:gps-lock 2.6s ease-out 2 both}
+.tc-app .loc-card.ok .lc-ico::after{width:30px;height:30px;margin:-15px 0 0 -15px;background:#16A34A;opacity:.09;animation:none;transform:none}
+.tc-app .loc-card.ok.weak .lc-ico::before,.tc-app .loc-card.ok.weak .lc-ico::after{background:#D97706}
+@keyframes gps-lock{0%{transform:scale(.9);opacity:.2}100%{transform:scale(1.7);opacity:0}}
+@media (prefers-reduced-motion:reduce){.tc-app .loc-card.ok .lc-ico::before{animation:none;opacity:0}}
+
+
+/* ---- audit pass 2: type 13/16/18/32, weights 400/600/700, 4-pt spacing ---- */
+.tc-app .rp-photo .rp-ai{height:32px;padding:0 12px 0 6px;gap:8px}
+.tc-app .rp-photo .rp-ai .rp-ai-tick{width:20px;height:20px}
+.tc-app .rp-photo .rp-ai .rp-ai-text strong{font-size:13px!important;font-weight:600!important;line-height:20px;letter-spacing:0}
+.tc-app .rp-retake{font-size:13px;font-weight:600}
+.tc-app .lc-street{font-weight:600}
+.tc-app .success-title{font-weight:700}
+.tc-app .pill{font-weight:600}
+.tc-app .rp-send,.tc-app .success-buttons button{font-weight:600}
+.rp-overlay h2{margin:16px 0 24px}
+.rp-overlay li{padding:8px 0}
+.rp-hint{margin:16px 0 0}
+
+/* sending screen: fully opaque, visible step markers */
+.tc-app .rp-overlay{background:#fff}
+.rp-overlay .rp-step-dot{width:24px;height:24px;flex:none;border-radius:50%;border:2px solid #E2E8F0;background:#fff;color:#fff;font-size:13px;font-weight:600;display:flex;align-items:center;justify-content:center;box-sizing:border-box}
+.rp-overlay li.active .rp-step-dot{border-color:#BFDBFE;border-top-color:#2563EB;animation:rp-rot .8s linear infinite}
+.rp-overlay li.done .rp-step-dot{background:#16A34A;border-color:#16A34A}
+.rp-overlay li{font-weight:400}
+.rp-overlay li.active{font-weight:600}
+
+/* ---- gentler, slightly longer success entrance (~1.4x) with soft easing ---- */
+.success-card{animation:card-in .7s cubic-bezier(.22,1,.36,1) .1s both}
+.tick-disc{animation:disc-pop .75s cubic-bezier(.22,1.3,.36,1) .35s both}
+.tick-mark{animation:tick-draw .6s cubic-bezier(.4,0,.2,1) .95s forwards}
+.tick-ring{animation:ring-out 1.5s cubic-bezier(.22,1,.36,1) 1s forwards}
+.tick-ring.ring-b{animation-delay:1.35s}
+.spark{animation:spark-out 1.2s cubic-bezier(.22,1,.36,1) 1.15s forwards}
+.success-title{animation:fade-up .7s cubic-bezier(.22,1,.36,1) 1.25s both}
+.success-message{animation:fade-up .7s cubic-bezier(.22,1,.36,1) 1.4s both}
+.receipt{animation:fade-up .7s cubic-bezier(.22,1,.36,1) 1.55s both}
+.success-buttons{animation:fade-up .7s cubic-bezier(.22,1,.36,1) 1.7s both}
+/* sending screen eases out instead of cutting to the success screen */
+.rp-overlay.fade-out{animation:ov-out .45s ease forwards;pointer-events:none}
+@keyframes ov-out{to{opacity:0}}
+@media (prefers-reduced-motion: reduce){.success-card *,.success-card{animation-duration:.01s!important;animation-delay:0s!important}.rp-overlay.fade-out{animation-duration:.01s}}
+
+/* ---- app-only additions ---- */
+.tc-app .rr-wrap{margin:0 auto 4px}
+.tc-app .rr-wrap .road-roller{border-radius:0}
+.tc-app .rp-overlay{z-index:50}
+.tc-app .rp-gallery{background:none;border:0;padding:0;font:inherit}
+.tc-app .rp-capture-body .rp-error{margin:16px 0 0;max-width:320px}
+.tc-app .loc-card.warn .lc-change{padding:0}
+/* keep Tailwind's forms plugin from re-styling the floating inputs */
+.tc-app .float-input-group input,.tc-app .float-input-group textarea{-webkit-appearance:none;appearance:none}
+.tc-app .float-input-group input:focus,.tc-app .float-input-group textarea:focus{box-shadow:none;outline:none}
+/* Tailwind's reset sets headings to normal weight; restore the design's weights */
+.tc-app .rp-overlay h2{font-weight:700}
+/* "Uploading your photo…" uses the same 13px / 600 caption as "Photo uploaded" */
+.tc-app .rp-photo .rp-ai.checking strong{font-size:13px!important;font-weight:600!important;line-height:20px}
+.tc-app .rp-photo .rp-ai.checking{height:32px;padding:0 12px}

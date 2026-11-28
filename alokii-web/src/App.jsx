@@ -5,6 +5,7 @@ import ReportPage from './pages/ReportPage';
 import SuccessPage from './pages/SuccessPage';
 import { warmUpBackend } from './services/api';
 import './App.css';
+import './styles/tidy-city.css';
 
 // Public citizen site only. Admin tools live on a separate website.
 function App() {
@@ -15,12 +16,14 @@ function App() {
 
   return (
     <BrowserRouter>
-      <Routes>
-        <Route path="/" element={<LandingPage />} />
-        <Route path="/report" element={<ReportPage />} />
-        <Route path="/success" element={<SuccessPage />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
+      <div className="tc-app">
+        <Routes>
+          <Route path="/" element={<LandingPage />} />
+          <Route path="/report" element={<ReportPage />} />
+          <Route path="/success" element={<SuccessPage />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </div>
     </BrowserRouter>
   );
 }

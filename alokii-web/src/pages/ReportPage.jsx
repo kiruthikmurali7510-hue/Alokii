@@ -1,348 +1,448 @@
 // src/pages/ReportPage.jsx
-import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { uploadImage, MAX_IMAGE_BYTES } from '../services/uploadImage';
+// Confirm + send. The photo comes from the Home screen (services/pendingPhoto).
+//
+// Flow:
+//   1. As soon as the photo arrives it is uploaded AND sent to the AI model in the
+//      background. The screen only says "Photo uploaded" (no AI result is shown here).
+//   2. The citizen types a phone number (and optional note) while that runs.
+//   3. Send -> the sending screen waits for the AI result if it is still running,
+//      works out road type + nearby area, saves the report, then shows "Report sent".
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Navigate, useNavigate } from 'react-router-dom';
+import { uploadImage } from '../services/uploadImage';
 import { runAIPipeline } from '../services/api';
 import { supabase } from '../services/supabaseClient';
 import { detectRoadType } from '../services/roadDetection';
 import { calculatePriority } from '../services/priorityUtils';
 import { getNearbyInsights } from '../services/nearbyInsights';
+import { lookupStreetName } from '../services/placeLookup';
+import { getPendingPhoto, clearPendingPhoto } from '../services/pendingPhoto';
 import useGeolocation from '../hooks/useGeolocation';
-import './ReportPage.css';
+// LANDMARK RULE lives in utils/locationRules.js — do not inline, change or drop it.
+import { landmarkPolicy, LANDMARK_REQUIRED_FROM_M, LANDMARK_REQUIRED_MESSAGE } from '../utils/locationRules';
+import RoadRoller from '../components/RoadRoller';
+import SuccessCard from '../components/SuccessCard';
 
+const STEPS = ['Photo uploaded', 'Checking the issue', 'Locating it on the map', 'Alerting the city team'];
+const STEP_MS = 800;        // each sending step stays on screen at least this long
+const MIN_SCAN_MS = 2200;   // the scan line runs at least this long before the tick
+const STREET_WAIT_MS = 5000;
+const PHONE_RE = /^\+?[0-9][0-9\s-]{6,17}$/;
+const REPORTER_NAME = 'Citizen'; // name field removed on purpose; the column is NOT NULL
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const atLeast = async (promise, ms) => (await Promise.all([promise, sleep(ms)]))[0];
+const newId = () =>
+  (window.crypto && crypto.randomUUID)
+    ? crypto.randomUUID()
+    : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+        const r = (Math.random() * 16) | 0;
+        return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
+      });
+
+const Pin = ({ color }) => (
+  <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+    <path d="M12 21s6-5.4 6-10.5a6 6 0 1 0-12 0C6 15.6 12 21 12 21z" fill="none" stroke={color} strokeWidth="2" strokeLinejoin="round" />
+    <circle cx="12" cy="10.5" r="2.2" fill="none" stroke={color} strokeWidth="2" />
+  </svg>
+);
+const Chevron = () => (
+  <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+    <path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+const Tick = ({ info }) => (
+  <svg className={'rp-ai-tick' + (info ? ' info' : '')} viewBox="0 0 40 40" aria-hidden="true">
+    <circle cx="20" cy="20" r="18" />
+    {info ? <path d="M20 18 V28 M20 12 V13" /> : <path d="M12 21 L18 27 L29 14" />}
+  </svg>
+);
 
 export default function ReportPage() {
+  const file = getPendingPhoto();
+  if (!file) return <Navigate to="/" replace />;
+  return <ReportFlow file={file} />;
+}
+
+function ReportFlow({ file }) {
   const navigate = useNavigate();
+  const previewUrl = useMemo(() => URL.createObjectURL(file), [file]);
+  useEffect(() => () => URL.revokeObjectURL(previewUrl), [previewUrl]);
 
-  // Form fields
-  const [name, setName] = useState('');
+  // ---------- form ----------
   const [phone, setPhone] = useState('');
-  const [description, setDescription] = useState('');
-  const [imageFile, setImageFile] = useState(null);
-  const [imagePreview, setImagePreview] = useState(null);
-
-  // Manual location fallback
-  const [manualLat, setManualLat] = useState('');
-  const [manualLng, setManualLng] = useState('');
-
-  // UI state
-  const [submitting, setSubmitting] = useState(false);
-  const [submitStep, setSubmitStep] = useState('');
+  const [note, setNote] = useState('');
+  const [noteOpen, setNoteOpen] = useState(false);
+  const [landmark, setLandmark] = useState('');
   const [error, setError] = useState(null);
+  const noteRef = useRef(null);
 
-  const { position, error: geoError, loading: geoLoading } = useGeolocation();
+  // ---------- timers (cleared when leaving the page) ----------
+  const timersRef = useRef([]);
+  const later = (fn, ms) => { timersRef.current.push(setTimeout(fn, ms)); };
+  useEffect(() => () => timersRef.current.forEach(clearTimeout), []);
 
-  // Resolve final coordinates — GPS first, then manual fallback
-  const getFinalLocation = () => {
-    if (position) return { latitude: position.latitude, longitude: position.longitude };
-    const lat = parseFloat(manualLat);
-    const lng = parseFloat(manualLng);
-    if (!isNaN(lat) && !isNaN(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
-      return { latitude: lat, longitude: lng };
-    }
-    return null;
-  };
+  // ---------- background work started the moment the photo arrives ----------
+  const [uploadState, setUploadState] = useState('uploading'); // uploading | done | error
+  const [phase, setPhase] = useState('checking');               // checking | anim | shown
+  const imageUrlRef = useRef(null);
+  const aiPromiseRef = useRef(null);
+  const scanStartRef = useRef(Date.now());
+  const startedRef = useRef(false);
 
-  // Free the preview object URL when it changes or the page unmounts.
+  const startUpload = useCallback(() => {
+    scanStartRef.current = Date.now();
+    setUploadState('uploading');
+    setPhase('checking');
+    uploadImage(file)
+      .then((url) => { imageUrlRef.current = url; setUploadState('done'); })
+      .catch((err) => {
+        console.error('Upload failed:', err);
+        setUploadState('error');
+        setError(err.message || 'Photo upload failed.');
+      });
+  }, [file]);
+
   useEffect(() => {
-    return () => {
-      if (imagePreview) URL.revokeObjectURL(imagePreview);
-    };
-  }, [imagePreview]);
+    if (startedRef.current) return; // StrictMode runs effects twice in dev
+    startedRef.current = true;
+    aiPromiseRef.current = runAIPipeline(file); // never rejects; null if the model is unavailable
+    startUpload();
+  }, [file, startUpload]);
 
-  const handleImageChange = (e) => {
-    const file = e.target.files?.[0];
-    e.target.value = ''; // allow re-selecting the same file later
-    if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      setError('Please choose an image file.');
-      return;
-    }
-    if (file.size > MAX_IMAGE_BYTES) {
-      setError('Image is too large (max 10 MB). Please take a smaller photo.');
-      return;
-    }
-    setError(null);
-    setImageFile(file);
-    setImagePreview(URL.createObjectURL(file));
+  // ---------- "Uploading…" scan -> tick -> "Photo uploaded" badge ----------
+  const photoRef = useRef(null);
+  const frameRef = useRef(null);
+  const badgeRef = useRef(null);
+
+  useEffect(() => {
+    if (uploadState !== 'done' || phase !== 'checking') return undefined;
+    const wait = Math.max(0, MIN_SCAN_MS - (Date.now() - scanStartRef.current));
+    const t = setTimeout(() => setPhase('anim'), wait);
+    return () => clearTimeout(t);
+  }, [uploadState, phase]);
+
+  useEffect(() => {
+    if (phase !== 'anim') return;
+    const f = frameRef.current;
+    const ph = photoRef.current;
+    if (!f || !ph) { setPhase('shown'); return; }
+    const r = ph.getBoundingClientRect();
+    f.removeAttribute('style');
+    f.className = 'rp-frame';
+    Object.assign(f.style, { left: `${(r.width - 60) / 2}px`, top: `${(r.height - 60) / 2}px`, width: '60px', height: '60px' });
+    void f.offsetWidth;
+    f.classList.add('lock');
+    later(() => {
+      const b = badgeRef.current;
+      if (!b) return;
+      const br = b.getBoundingClientRect();
+      const pr = ph.getBoundingClientRect();
+      f.classList.remove('lock');
+      f.classList.add('morph');
+      Object.assign(f.style, { left: `${br.left - pr.left}px`, top: `${br.top - pr.top}px`, width: `${br.width}px`, height: `${br.height}px` });
+    }, 800);
+    later(() => { setPhase('shown'); f.classList.add('gone'); }, 1300);
+    later(() => f.classList.add('hidden'), 1700);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase]);
+
+  const ready = phase === 'shown' && uploadState === 'done';
+
+  // ---------- location ----------
+  const geo = useGeolocation();
+  const [locMode, setLocMode] = useState('auto'); // auto | wrong (citizen said "not the right spot")
+  const [street, setStreet] = useState({ key: null, name: null, settled: false });
+  const posKey = geo.position ? `${geo.position.latitude},${geo.position.longitude}` : null;
+
+  useEffect(() => {
+    if (!geo.position) return undefined;
+    let active = true;
+    const key = posKey;
+    setStreet({ key, name: null, settled: false });
+    const giveUp = setTimeout(() => {
+      if (active) setStreet((s) => (s.key === key ? { ...s, settled: true } : s));
+    }, STREET_WAIT_MS);
+    lookupStreetName(geo.position.latitude, geo.position.longitude).then((name) => {
+      if (active) setStreet({ key, name, settled: true });
+    });
+    return () => { active = false; clearTimeout(giveUp); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [posKey]);
+
+  const streetSettled = street.key === posKey && street.settled;
+  const finding = (geo.loading && !geo.position) || (!!geo.position && locMode === 'auto' && !streetSettled);
+  const noFix = !geo.position && !geo.loading;
+  const accuracy = geo.position ? geo.position.accuracy : null;
+  const weak = !!geo.position && accuracy >= LANDMARK_REQUIRED_FROM_M;
+
+  // !!! LANDMARK RULE (see utils/locationRules.js) — accuracy below 50 m: optional (field hidden);
+  // 50 m or more, no coordinates, or "not the right spot": COMPULSORY (Send blocked until filled).
+  const needLandmark = locMode === 'wrong' || landmarkPolicy(accuracy) === 'required';
+
+  const retryLocation = () => {
+    setLocMode('auto');
+    geo.retry();
   };
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
+  useEffect(() => { if (noteOpen) noteRef.current?.focus(); }, [noteOpen]);
+  const growNote = (el) => {
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight + (el.offsetHeight - el.clientHeight), 180)}px`;
+    el.style.overflowY = el.scrollHeight > 180 ? 'auto' : 'hidden';
+  };
+
+  // ---------- sending ----------
+  const [sending, setSending] = useState(false);
+  const [fading, setFading] = useState(false);
+  const [step, setStep] = useState(1);
+  const [result, setResult] = useState(null);
+
+  const handleSend = async () => {
+    if (uploadState === 'error') { setError(null); startUpload(); return; }
+    if (!ready || sending) return;
     setError(null);
 
-    // --- Validation ---
-    if (!name.trim()) { setError('Please enter your name.'); return; }
-    if (!/^\+?[0-9][0-9\s-]{6,17}$/.test(phone.trim())) { setError('Please enter a valid phone number (digits only, 7-15 digits).'); return; }
-    if (!imageFile) { setError('Please select an image of the issue.'); return; }
-
-    const location = getFinalLocation();
-    if (!location) {
-      setError(
-        geoLoading
-          ? 'Still detecting location — please wait a moment or enter coordinates manually.'
-          : 'Location is required. Please enter latitude and longitude manually below.'
-      );
+    if (!PHONE_RE.test(phone.trim())) { setError('Please enter a valid phone number.'); return; }
+    if (geo.loading && !geo.position) { setError('Still finding your location. One moment…'); return; }
+    // LANDMARK RULE enforcement (do not remove): a compulsory landmark must contain real text.
+    if (needLandmark && !landmark.trim()) { setError(LANDMARK_REQUIRED_MESSAGE); return; }
+    if (!geo.position) {
+      // Reports are placed on the city team's map, so coordinates are still required.
+      setError('We still need your location to send this. Allow location access, then tap Try again.');
       return;
     }
 
-    setSubmitting(true);
-    try {
-      // Step 1: Upload image to Supabase storage
-      setSubmitStep('Uploading image…');
-      const imageUrl = await uploadImage(imageFile);
+    const { latitude, longitude } = geo.position;
+    const id = newId();
+    const reference = `TC-${id.replace(/-/g, '').slice(0, 6).toUpperCase()}`;
+    const coordsText = `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
+    const placeName = street.key === posKey ? street.name : null;
+    const lm = landmark.trim();
+    const locationName = [placeName, lm ? `near ${lm}` : null].filter(Boolean).join(' · ');
+    const base = {
+      id,
+      reporter_name: REPORTER_NAME,
+      reporter_phone: phone.trim(),
+      image_url: imageUrlRef.current,
+      description: note.trim() || null,
+      latitude,
+      longitude,
+      location_name: locationName ? `${locationName} (${coordsText})` : coordsText,
+    };
 
-      // Step 2: Run AI pipeline (non-fatal — won't block submission if backend is down)
-      setSubmitStep('Running AI analysis…');
-      const aiResult = await runAIPipeline(imageFile); // passes file directly
+    setSending(true);
+    setStep(1);
+    try {
+      // Step: Checking the issue (the model has been running since the photo arrived)
+      const aiResult = await atLeast(aiPromiseRef.current, STEP_MS);
       const aiLabel = aiResult?.label ?? null;
       const aiConfidence = aiResult?.confidence ?? null;
 
-      // ─── REVIEW NEEDED GATE ────────────────────────────────────────────
-      // If AI is uncertain, quarantine the report immediately.
-      // It is EXCLUDED from the priority queue until an admin classifies it.
+      // ─── REVIEW NEEDED GATE ─── uncertain AI -> quarantined until an admin classifies it
       const INVALID_LABELS = ['unknown', 'other', null, undefined];
       const needsReview =
-        (aiConfidence === null || aiConfidence === undefined || aiConfidence < 0.4) ||
-        INVALID_LABELS.includes(aiLabel);
+        aiConfidence === null || aiConfidence === undefined || aiConfidence < 0.4 || INVALID_LABELS.includes(aiLabel);
 
+      // Step: Locating it on the map
+      setStep(2);
+      let payload;
+      let issueForReceipt;
       if (needsReview) {
-        setSubmitStep('Saving report for admin review…');
-        const reviewPayload = {
-          reporter_name:  name.trim(),
-          reporter_phone: phone.trim(),
-          image_url:      imageUrl,
-          description:    description.trim() || null,
-          latitude:       location.latitude,
-          longitude:      location.longitude,
-          location_name:  `${location.latitude.toFixed(5)}, ${location.longitude.toFixed(5)}`,
-          issue_type:     'Other',
-          status:         'REVIEW_NEEDED',
+        await sleep(STEP_MS);
+        issueForReceipt = 'Under review';
+        payload = {
+          ...base,
+          issue_type: 'Other',
+          status: 'REVIEW_NEEDED',
           priority_level: 'Low Priority',
           priority_score: 0,
-          ai_label:       aiLabel,
-          ai_confidence:  aiConfidence,
-          road_type:      'Unknown',
+          ai_label: aiLabel,
+          ai_confidence: aiConfidence,
+          road_type: 'Unknown',
           nearby_hospital_count: 0,
-          nearby_police_count:   0,
-          nearby_shop_count:     0,
-          nearby_risk_score:     0,
+          nearby_police_count: 0,
+          nearby_shop_count: 0,
+          nearby_risk_score: 0,
         };
+      } else {
+        let detectedIssueType = 'Other';
+        if (aiLabel === 'pothole') detectedIssueType = 'Pothole';
+        else if (aiLabel === 'garbage_overflow') detectedIssueType = 'Garbage Overflow';
+        issueForReceipt = detectedIssueType;
 
-        const { error: reviewInsertError } = await supabase.from('reports').insert([reviewPayload]);
-        if (reviewInsertError) throw new Error(`Database error: ${reviewInsertError.message}`);
-        navigate('/success');
-        return;
+        const [roadType, nearbyData] = await atLeast(
+          Promise.all([detectRoadType(latitude, longitude), getNearbyInsights(latitude, longitude)]),
+          STEP_MS
+        );
+        const priorityInfo = calculatePriority(aiConfidence, detectedIssueType, roadType, new Date(), nearbyData.riskScore);
+        payload = {
+          ...base,
+          issue_type: detectedIssueType,
+          status: 'Pending',
+          priority_level: priorityInfo.priorityLevel,
+          priority_score: priorityInfo.priorityScore,
+          issue_severity_score: priorityInfo.severityScore,
+          road_importance_score: priorityInfo.roadScore,
+          ai_label: aiLabel,
+          ai_confidence: aiConfidence,
+          road_type: roadType,
+        };
+        // Only store place counts when the lookup really worked.
+        if (!nearbyData.failed) {
+          payload.nearby_hospital_count = nearbyData.hospitalCount;
+          payload.nearby_police_count = nearbyData.policeCount;
+          payload.nearby_shop_count = nearbyData.shopCount;
+          payload.nearby_risk_score = nearbyData.riskScore;
+        }
       }
-      // ─── END GATE ──────────────────────────────────────────────────────
 
-      // Auto-classify issue type from AI result
-      let detectedIssueType = 'Other';
-      if (aiLabel === 'pothole') detectedIssueType = 'Pothole';
-      else if (aiLabel === 'garbage_overflow') detectedIssueType = 'Garbage Overflow';
-
-      // Detect road type from OSM
-      setSubmitStep('Detecting road type…');
-      const detectedRoadType = await detectRoadType(location.latitude, location.longitude);
-
-      // Fetch nearby places and compute risk score
-      setSubmitStep('Analysing nearby area…');
-      const nearbyData = await getNearbyInsights(location.latitude, location.longitude);
-      const nearbyRiskScore = nearbyData.riskScore;
-
-      // Calculate priority score using all factors
-      const priorityInfo = calculatePriority(
-        aiConfidence,
-        detectedIssueType,
-        detectedRoadType,
-        new Date(),
-        nearbyRiskScore
-      );
-
-      // Step 3: Insert report into Supabase
-      setSubmitStep('Saving report…');
-      const reportPayload = {
-        reporter_name: name.trim(),
-        reporter_phone: phone.trim(),
-        image_url: imageUrl,
-        description: description.trim() || null,
-        latitude: location.latitude,
-        longitude: location.longitude,
-        location_name: `${location.latitude.toFixed(5)}, ${location.longitude.toFixed(5)}`,
-        issue_type: detectedIssueType,
-        status: 'Pending',
-        priority_level: priorityInfo.priorityLevel,
-        priority_score: priorityInfo.priorityScore,
-        issue_severity_score: priorityInfo.severityScore,
-        road_importance_score: priorityInfo.roadScore,
-        ai_label: aiLabel,
-        ai_confidence: aiConfidence,
-        road_type: detectedRoadType,
+      // Step: Alerting the city team
+      setStep(3);
+      const insert = async () => {
+        let { error: insertError } = await supabase.from('reports').insert([payload]);
+        if (insertError && (insertError.message?.includes('column') || insertError.message?.includes('does not exist'))) {
+          console.warn('Supabase reports table lacks nearby columns. Retrying insert without them...');
+          // eslint-disable-next-line no-unused-vars
+          const { nearby_hospital_count, nearby_police_count, nearby_shop_count, nearby_risk_score, ...fallback } = payload;
+          ({ error: insertError } = await supabase.from('reports').insert([fallback]));
+        }
+        if (insertError) throw new Error(`Database error: ${insertError.message}`);
       };
-      // Only store place counts when the lookup really worked; otherwise leave them
-      // empty so the admin can fetch them later instead of trusting fake zeros.
-      if (!nearbyData.failed) {
-        reportPayload.nearby_hospital_count = nearbyData.hospitalCount;
-        reportPayload.nearby_police_count = nearbyData.policeCount;
-        reportPayload.nearby_shop_count = nearbyData.shopCount;
-        reportPayload.nearby_risk_score = nearbyRiskScore;
-      }
+      await atLeast(insert(), 400);
 
-      let { error: insertError } = await supabase.from('reports').insert([reportPayload]);
-
-      if (insertError && (insertError.message?.includes('column') || insertError.message?.includes('does not exist'))) {
-        console.warn('Supabase reports table lacks nearby columns. Retrying insert without them...');
-        // eslint-disable-next-line no-unused-vars
-        const { nearby_hospital_count, nearby_police_count, nearby_shop_count, nearby_risk_score, ...fallbackPayload } = reportPayload;
-        const { error: fallbackError } = await supabase.from('reports').insert([fallbackPayload]);
-        insertError = fallbackError;
-      }
-
-      if (insertError) throw new Error(`Database error: ${insertError.message}`);
-
-      // Step 4: Navigate to success
-      navigate('/success');
-
+      clearPendingPhoto();
+      setResult({ issue: issueForReceipt, reference });
+      setFading(true); // sending screen fades out over the success screen
+      later(() => { setSending(false); setFading(false); }, 450);
     } catch (err) {
       console.error('Submission error:', err);
-      setError(err.message || 'Submission failed. Please try again.');
-    } finally {
-      setSubmitting(false);
-      setSubmitStep('');
+      setSending(false);
+      setError(err.message || 'Sending failed. Please try again.');
     }
   };
 
-  return (
-    <div className="report-page">
-      <h2 className="report-title">Report Civic Issue</h2>
-      <form className="report-form" onSubmit={handleSubmit} noValidate>
+  // ---------- render ----------
+  const sendLabel = uploadState === 'error' ? 'Try upload again' : ready ? 'Send report' : 'Uploading…';
 
-        {/* Error Banner */}
-        {error && (
-          <div className="error-banner">
-            <span>⚠️</span>
-            <p>{error}</p>
-          </div>
-        )}
-
-        {/* Submitting Progress */}
-        {submitting && (
-          <div className="progress-banner">
-            <div className="spinner" />
-            <p>{submitStep}</p>
-          </div>
-        )}
-
-        {/* Section 1: Identity */}
-        <div className="form-section">
-          <h3 className="section-title">1. Your Details</h3>
-          <label>
-            Full Name *
-            <input
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. John Doe"
-              disabled={submitting}
-            />
-          </label>
-          <label>
-            Phone Number *
-            <input
-              type="tel"
-              value={phone}
-              onChange={(e) => setPhone(e.target.value)}
-              placeholder="e.g. 9876543210"
-              disabled={submitting}
-            />
-          </label>
-        </div>
-
-        {/* Section 2: Image */}
-        <div className="form-section">
-          <h3 className="section-title">2. Capture Evidence *</h3>
-          {imagePreview ? (
-            <div className="image-preview-wrap">
-              <img src={imagePreview} alt="Preview" className="image-preview" />
-              <button
-                type="button"
-                className="remove-image-btn"
-                onClick={() => { setImageFile(null); setImagePreview(null); }}
-                disabled={submitting}
-              >
-                ✕ Remove
-              </button>
-            </div>
-          ) : (
-            <div className="upload-options">
-              <label className="file-upload-label camera-btn">
-                📸 Take Photo
-                <input
-                  type="file"
-                  accept="image/*"
-                  capture="environment"
-                  onChange={handleImageChange}
-                  disabled={submitting}
-                  className="file-input-hidden"
-                />
-              </label>
-
-            </div>
-          )}
-        </div>
-
-        {/* Section 3: Description */}
-        <div className="form-section">
-          <h3 className="section-title">3. Additional Details</h3>
-          <textarea
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            rows={3}
-            placeholder="Describe the issue, landmarks, or urgency… (optional)"
-            disabled={submitting}
-          />
-        </div>
-
-        {/* Section 4: Location */}
-        <div className="form-section">
-          <h3 className="section-title">4. Location</h3>
-          {geoLoading && <p className="geo-status detecting">📡 Detecting your location…</p>}
-          {!geoLoading && position && (
-            <p className="geo-status success">
-              🟢 GPS detected: {position.latitude.toFixed(5)}, {position.longitude.toFixed(5)}
-            </p>
-          )}
-          {!geoLoading && geoError && (
-            <div>
-              <p className="geo-status failed">⚠️ Auto-detect failed. Enter coordinates manually:</p>
-              <div className="coords-row">
-                <input
-                  type="number"
-                  step="any"
-                  placeholder="Latitude (e.g. 11.2719)"
-                  value={manualLat}
-                  onChange={(e) => setManualLat(e.target.value)}
-                  disabled={submitting}
-                />
-                <input
-                  type="number"
-                  step="any"
-                  placeholder="Longitude (e.g. 77.4120)"
-                  value={manualLng}
-                  onChange={(e) => setManualLng(e.target.value)}
-                  disabled={submitting}
-                />
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Submit */}
-        <button type="submit" className="submit-btn" disabled={submitting}>
-          {submitting ? submitStep || 'Submitting…' : '🚀 Submit Report'}
-        </button>
-      </form>
+  const landmarkField = (label) => (
+    <div className="float-input-group landmark">
+      <input type="text" id="landmark" required autoComplete="off" maxLength={200}
+        value={landmark} onChange={(e) => setLandmark(e.target.value)} />
+      <label htmlFor="landmark">{label}</label>
     </div>
+  );
+
+  let locationBlock;
+  if (finding) {
+    locationBlock = (
+      <div className="loc-card wait" aria-live="polite">
+        <span className="lc-ico"><span className="mini-spin" /></span>
+        <span className="lc-body"><span className="lc-street">Finding your location…</span></span>
+      </div>
+    );
+  } else if (noFix || locMode === 'wrong') {
+    locationBlock = (
+      <>
+        <div className="loc-card warn">
+          <span className="lc-ico"><Pin color="#B45309" /></span>
+          <span className="lc-body"><span className="lc-street">{noFix ? 'Location not found' : 'Not the right spot?'}</span></span>
+          <button type="button" className="lc-change" onClick={retryLocation}>Try again</button>
+        </div>
+        {landmarkField('Nearby landmark or street')}
+      </>
+    );
+  } else {
+    locationBlock = (
+      <>
+        <button type="button" className={'loc-card ok' + (weak ? ' weak' : '')} onClick={() => setLocMode('wrong')}>
+          <span className="lc-ico"><Pin color={weak ? '#B45309' : '#16a34a'} /></span>
+          <span className="lc-body"><span className="lc-street">{street.name || 'Location found'}</span></span>
+          <span className="lc-change">Change<Chevron /></span>
+        </button>
+        {needLandmark && landmarkField('Nearby landmark')}
+      </>
+    );
+  }
+
+  return (
+    <>
+      {result ? (
+        <SuccessCard issue={result.issue} reference={result.reference} onAgain={() => navigate('/')} onDone={() => navigate('/')} />
+      ) : (
+        <div className="screen on rp-confirm">
+          <div className="rp-card">
+            <div className={'rp-photo' + (phase === 'checking' && uploadState !== 'error' ? ' scanning' : '')} ref={photoRef}>
+              <img src={previewUrl} alt="Your photo of the issue" />
+              {phase === 'checking' && uploadState !== 'error' && <span className="rp-scan" />}
+              <div className="rp-frame hidden" ref={frameRef}>
+                <svg viewBox="0 0 40 40" width="40" height="40" aria-hidden="true">
+                  <circle cx="20" cy="20" r="18" fill="#16a34a" />
+                  <path d="M12 21 L18 27 L29 14" fill="none" stroke="#fff" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </div>
+              {uploadState === 'error' ? (
+                <div className="rp-ai neutral pop" ref={badgeRef}><Tick info /><div className="rp-ai-text"><strong>Upload failed</strong></div></div>
+              ) : phase === 'checking' ? (
+                <div className="rp-ai checking" ref={badgeRef}>
+                  <span className="rp-dots"><i /><i /><i /></span>
+                  <div><strong>Uploading your photo…</strong></div>
+                </div>
+              ) : (
+                <div className={'rp-ai found ' + (phase === 'anim' ? 'pending' : 'pop')} ref={badgeRef}>
+                  <Tick /><div className="rp-ai-text"><strong>Photo uploaded</strong></div>
+                </div>
+              )}
+              <button type="button" className="rp-retake" onClick={() => navigate('/')}>Retake</button>
+            </div>
+
+            <div className="rp-loc">{locationBlock}</div>
+
+            <div className="float-input-group">
+              <input type="tel" id="phone" required autoComplete="off" inputMode="tel" maxLength={20}
+                value={phone} onChange={(e) => setPhone(e.target.value)} />
+              <label htmlFor="phone">Phone number</label>
+            </div>
+
+            {!noteOpen ? (
+              <button type="button" className="note-add" onClick={() => setNoteOpen(true)}>
+                <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" /></svg>
+                Add a note (optional)
+              </button>
+            ) : (
+              <div className="float-input-group note-group">
+                <textarea id="note" rows={1} required autoComplete="off" maxLength={2000} ref={noteRef}
+                  value={note} onChange={(e) => { setNote(e.target.value); growNote(e.target); }} />
+                <label htmlFor="note">Note (optional)</label>
+              </div>
+            )}
+
+            {error && <p className="rp-error" role="alert" style={{ margin: '12px 16px 0' }}>{error}</p>}
+          </div>
+          <div className="rp-send-bar">
+            <button type="button" className="rp-send" disabled={!ready && uploadState !== 'error'} onClick={handleSend}>
+              {sendLabel}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {sending && (
+        <div className={'rp-overlay' + (fading ? ' fade-out' : '')} aria-live="polite">
+          <div className="rp-overlay-card">
+            <div className="rr-wrap"><RoadRoller /></div>
+            <h2>Sending your report</h2>
+            <ul>
+              {STEPS.map((s, k) => (
+                <li key={s} className={k < step ? 'done' : k === step ? 'active' : ''}>
+                  <span className="rp-step-dot">{k < step ? '✓' : ''}</span>{s}
+                </li>
+              ))}
+            </ul>
+            <p className="rp-hint">First report of the day can take a few seconds.</p>
+          </div>
+        </div>
+      )}
+    </>
   );
 }

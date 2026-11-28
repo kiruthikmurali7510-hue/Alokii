@@ -1,0 +1,25 @@
+/* Scoped styles for <RoadRoller />. Black and white only. */
+.road-roller {
+  width: 100%;
+  background: #fff;
+  border-radius: 8px;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+.road-roller *,
+.road-roller *::before,
+.road-roller *::after { box-sizing: border-box; min-width: 0; }
+.road-roller__stage {
+  width: 100%;
+  max-width: 1400px;
+  aspect-ratio: 1400 / 420;
+  position: relative;
+  margin: 0 auto;
+}
+.road-roller__stage canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}

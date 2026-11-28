@@ -1,27 +1,20 @@
 // src/pages/SuccessPage.jsx
+// The success screen normally appears inside ReportPage right after sending.
+// This route keeps /success working (e.g. a refresh); without report details it goes home.
 import React from 'react';
-import { useNavigate } from 'react-router-dom';
-import './SuccessPage.css';
+import { Navigate, useLocation, useNavigate } from 'react-router-dom';
+import SuccessCard from '../components/SuccessCard';
 
 export default function SuccessPage() {
   const navigate = useNavigate();
+  const { state } = useLocation();
+  if (!state || !state.reference) return <Navigate to="/" replace />;
   return (
-    <div className="success-container">
-      <div className="success-card">
-        <div className="success-icon">✅</div>
-        <h1 className="success-title">Report Submitted!</h1>
-        <p className="success-message">
-          Your civic issue has been reported successfully. Our team will review it shortly.
-        </p>
-        <div className="success-buttons">
-          <button className="btn-primary" onClick={() => navigate('/report')}>
-            Submit Another
-          </button>
-          <button className="btn-secondary" onClick={() => navigate('/')}>
-            Back to Home
-          </button>
-        </div>
-      </div>
-    </div>
+    <SuccessCard
+      issue={state.issue}
+      reference={state.reference}
+      onAgain={() => navigate('/')}
+      onDone={() => navigate('/')}
+    />
   );
 }
