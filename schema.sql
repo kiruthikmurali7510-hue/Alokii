@@ -8,12 +8,12 @@ CREATE TABLE IF NOT EXISTS public.reports (
     id                    UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     created_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
-    reporter_name         TEXT NOT NULL,
+    reporter_name         TEXT,                                -- optional (no longer collected)
     reporter_phone        TEXT NOT NULL,
     image_url             TEXT NOT NULL,
     description           TEXT,
-    latitude              NUMERIC NOT NULL,
-    longitude             NUMERIC NOT NULL,
+    latitude              NUMERIC,                             -- NULL = phone could not get a location
+    longitude             NUMERIC,
     location_name         TEXT,
     issue_type            TEXT NOT NULL,                       -- 'Pothole', 'Garbage Overflow', 'Streetlight Issue', 'Other'
     status                TEXT NOT NULL DEFAULT 'Pending',     -- 'Pending', 'In Progress', 'Resolved', 'REVIEW_NEEDED', 'Requires Review'
@@ -48,6 +48,11 @@ ALTER TABLE public.reports ADD COLUMN IF NOT EXISTS nearby_risk_score     NUMERI
 CREATE INDEX IF NOT EXISTS idx_reports_status       ON public.reports(status);
 CREATE INDEX IF NOT EXISTS idx_reports_issue_type   ON public.reports(issue_type);
 CREATE INDEX IF NOT EXISTS idx_reports_created_at   ON public.reports(created_at);
+-- Relax columns on databases created before 2026-11-29
+ALTER TABLE public.reports ALTER COLUMN reporter_name DROP NOT NULL;
+ALTER TABLE public.reports ALTER COLUMN latitude      DROP NOT NULL;
+ALTER TABLE public.reports ALTER COLUMN longitude     DROP NOT NULL;
+
 CREATE INDEX IF NOT EXISTS idx_reports_lat_lng      ON public.reports(latitude, longitude);
 
 -- ---------- updated_at trigger ----------------------------------------------
@@ -107,9 +112,13 @@ CREATE POLICY "Public can submit reports" ON public.reports
     FOR INSERT TO anon, authenticated
     WITH CHECK (
         status IN ('Pending', 'REVIEW_NEEDED', 'Requires Review')
-        AND latitude  BETWEEN -90  AND 90
-        AND longitude BETWEEN -180 AND 180
-        AND char_length(reporter_name)  BETWEEN 1 AND 100
+        AND (
+              (latitude BETWEEN -90 AND 90 AND longitude BETWEEN -180 AND 180)
+           OR (latitude IS NULL AND longitude IS NULL
+               AND status IN ('REVIEW_NEEDED', 'Requires Review')
+               AND char_length(coalesce(location_name, '')) BETWEEN 1 AND 500)
+        )
+        AND (reporter_name IS NULL OR char_length(reporter_name) BETWEEN 1 AND 100)
         AND char_length(reporter_phone) BETWEEN 7 AND 20
         AND char_length(coalesce(description, '')) <= 2000
         AND resolved_at IS NULL

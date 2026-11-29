@@ -17,6 +17,7 @@ import { calculatePriority } from '../services/priorityUtils';
 import { getNearbyInsights } from '../services/nearbyInsights';
 import { lookupStreetName } from '../services/placeLookup';
 import { getPendingPhoto, clearPendingPhoto } from '../services/pendingPhoto';
+import { readPhotoLocation } from '../services/photoLocation';
 import useGeolocation from '../hooks/useGeolocation';
 // LANDMARK RULE lives in utils/locationRules.js — do not inline, change or drop it.
 import { landmarkPolicy, LANDMARK_REQUIRED_FROM_M, LANDMARK_REQUIRED_MESSAGE } from '../utils/locationRules';
@@ -28,7 +29,6 @@ const STEP_MS = 800;        // each sending step stays on screen at least this l
 const MIN_SCAN_MS = 2200;   // the scan line runs at least this long before the tick
 const STREET_WAIT_MS = 5000;
 const PHONE_RE = /^\+?[0-9][0-9\s-]{6,17}$/;
-const REPORTER_NAME = 'Citizen'; // name field removed on purpose; the column is NOT NULL
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const atLeast = async (promise, ms) => (await Promise.all([promise, sleep(ms)]))[0];
@@ -151,19 +151,30 @@ function ReportFlow({ file }) {
 
   // ---------- location ----------
   const geo = useGeolocation();
+  // Backup: GPS inside the photo (often stripped by the phone; only used when live GPS fails)
+  const [photoPos, setPhotoPos] = useState(undefined); // undefined = still reading, null = none
+  useEffect(() => {
+    let active = true;
+    readPhotoLocation(file).then((p) => { if (active) setPhotoPos(p); });
+    return () => { active = false; };
+  }, [file]);
+  // Photo location has no accuracy figure -> accuracy null -> the landmark rule makes it COMPULSORY.
+  const usePhoto = !geo.position && !geo.loading && !!photoPos;
+  const pos = geo.position || (usePhoto ? { ...photoPos, accuracy: null } : null);
+  const posLoading = (geo.loading && !geo.position) || (!geo.position && !geo.loading && photoPos === undefined);
   const [locMode, setLocMode] = useState('auto'); // auto | wrong (citizen said "not the right spot")
   const [street, setStreet] = useState({ key: null, name: null, settled: false });
-  const posKey = geo.position ? `${geo.position.latitude},${geo.position.longitude}` : null;
+  const posKey = pos ? `${pos.latitude},${pos.longitude}` : null;
 
   useEffect(() => {
-    if (!geo.position) return undefined;
+    if (!pos) return undefined;
     let active = true;
     const key = posKey;
     setStreet({ key, name: null, settled: false });
     const giveUp = setTimeout(() => {
       if (active) setStreet((s) => (s.key === key ? { ...s, settled: true } : s));
     }, STREET_WAIT_MS);
-    lookupStreetName(geo.position.latitude, geo.position.longitude).then((name) => {
+    lookupStreetName(pos.latitude, pos.longitude).then((name) => {
       if (active) setStreet({ key, name, settled: true });
     });
     return () => { active = false; clearTimeout(giveUp); };
@@ -171,10 +182,10 @@ function ReportFlow({ file }) {
   }, [posKey]);
 
   const streetSettled = street.key === posKey && street.settled;
-  const finding = (geo.loading && !geo.position) || (!!geo.position && locMode === 'auto' && !streetSettled);
-  const noFix = !geo.position && !geo.loading;
-  const accuracy = geo.position ? geo.position.accuracy : null;
-  const weak = !!geo.position && accuracy >= LANDMARK_REQUIRED_FROM_M;
+  const finding = posLoading || (!!pos && locMode === 'auto' && !streetSettled);
+  const noFix = !pos && !posLoading;
+  const accuracy = pos ? pos.accuracy : null;
+  const weak = !!pos && (accuracy === null || accuracy >= LANDMARK_REQUIRED_FROM_M);
 
   // !!! LANDMARK RULE (see utils/locationRules.js) — accuracy below 50 m: optional (field hidden);
   // 50 m or more, no coordinates, or "not the right spot": COMPULSORY (Send blocked until filled).
@@ -204,25 +215,21 @@ function ReportFlow({ file }) {
     setError(null);
 
     if (!PHONE_RE.test(phone.trim())) { setError('Please enter a valid phone number.'); return; }
-    if (geo.loading && !geo.position) { setError('Still finding your location. One moment…'); return; }
+    if (posLoading) { setError('Still finding your location. One moment…'); return; }
     // LANDMARK RULE enforcement (do not remove): a compulsory landmark must contain real text.
     if (needLandmark && !landmark.trim()) { setError(LANDMARK_REQUIRED_MESSAGE); return; }
-    if (!geo.position) {
-      // Reports are placed on the city team's map, so coordinates are still required.
-      setError('We still need your location to send this. Allow location access, then tap Try again.');
-      return;
-    }
-
-    const { latitude, longitude } = geo.position;
+    // No coordinates at all -> still sent; the city team finds the spot from the landmark.
+    const latitude = pos ? pos.latitude : null;
+    const longitude = pos ? pos.longitude : null;
+    const noLocation = !pos;
     const id = newId();
     const reference = `TC-${id.replace(/-/g, '').slice(0, 6).toUpperCase()}`;
-    const coordsText = `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
+    const coordsText = noLocation ? 'location pending' : `${latitude.toFixed(5)}, ${longitude.toFixed(5)}${usePhoto ? ' from photo' : ''}`;
     const placeName = street.key === posKey ? street.name : null;
     const lm = landmark.trim();
     const locationName = [placeName, lm ? `near ${lm}` : null].filter(Boolean).join(' · ');
     const base = {
       id,
-      reporter_name: REPORTER_NAME,
       reporter_phone: phone.trim(),
       image_url: imageUrlRef.current,
       description: note.trim() || null,
@@ -241,7 +248,8 @@ function ReportFlow({ file }) {
 
       // ─── REVIEW NEEDED GATE ─── uncertain AI -> quarantined until an admin classifies it
       const INVALID_LABELS = ['unknown', 'other', null, undefined];
-      const needsReview =
+      // Reports without coordinates also go to review (the team has to place them first).
+      const needsReview = noLocation ||
         aiConfidence === null || aiConfidence === undefined || aiConfidence < 0.4 || INVALID_LABELS.includes(aiLabel);
 
       // Step: Locating it on the map
@@ -250,10 +258,13 @@ function ReportFlow({ file }) {
       let issueForReceipt;
       if (needsReview) {
         await sleep(STEP_MS);
-        issueForReceipt = 'Under review';
+        // A confident AI result is kept even when only the location is missing.
+        const aiSure = aiConfidence >= 0.4 && ['pothole', 'garbage_overflow'].includes(aiLabel);
+        const aiType = aiLabel === 'pothole' ? 'Pothole' : 'Garbage Overflow';
+        issueForReceipt = aiSure ? aiType : 'Under review';
         payload = {
           ...base,
-          issue_type: 'Other',
+          issue_type: aiSure ? aiType : 'Other',
           status: 'REVIEW_NEEDED',
           priority_level: 'Low Priority',
           priority_score: 0,
@@ -312,7 +323,7 @@ function ReportFlow({ file }) {
       await atLeast(insert(), 400);
 
       clearPendingPhoto();
-      setResult({ issue: issueForReceipt, reference });
+      setResult({ issue: issueForReceipt, reference, noLocation });
       setFading(true); // sending screen fades out over the success screen
       later(() => { setSending(false); setFading(false); }, 450);
     } catch (err) {
@@ -357,7 +368,7 @@ function ReportFlow({ file }) {
       <>
         <button type="button" className={'loc-card ok' + (weak ? ' weak' : '')} onClick={() => setLocMode('wrong')}>
           <span className="lc-ico"><Pin color={weak ? '#B45309' : '#16a34a'} /></span>
-          <span className="lc-body"><span className="lc-street">{street.name || 'Location found'}</span></span>
+          <span className="lc-body"><span className="lc-street">{street.name || (usePhoto ? 'Location from photo' : 'Location found')}</span></span>
           <span className="lc-change">Change<Chevron /></span>
         </button>
         {needLandmark && landmarkField('Nearby landmark')}
@@ -368,7 +379,7 @@ function ReportFlow({ file }) {
   return (
     <>
       {result ? (
-        <SuccessCard issue={result.issue} reference={result.reference} onAgain={() => navigate('/')} onDone={() => navigate('/')} />
+        <SuccessCard issue={result.issue} reference={result.reference} noLocation={result.noLocation} onAgain={() => navigate('/')} onDone={() => navigate('/')} />
       ) : (
         <div className="screen on rp-confirm">
           <div className="rp-card">

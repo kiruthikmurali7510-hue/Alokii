@@ -67,6 +67,9 @@ export default function LeafletMap({ center = DEFAULT_CENTER, zoom = 15, markers
     layer.clearLayers();
     const points = [];
     markers.forEach((m) => {
+      // Reports sent without a location have no coordinates: keep them off the map
+      // (Number(null) would be 0 and drop a pin in the ocean at 0,0).
+      if (m.latitude == null || m.longitude == null) return;
       const lat = Number(m.latitude);
       const lng = Number(m.longitude);
       if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;

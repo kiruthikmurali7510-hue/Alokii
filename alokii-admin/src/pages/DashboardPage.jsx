@@ -12,6 +12,15 @@ const isReviewStatus = (status) => {
   return s === 'REVIEW_NEEDED' || s === 'REQUIRES_REVIEW';
 };
 
+// Citizens can now send a report without a location (phone GPS failed); the
+// spot is then described by a landmark in location_name and the team places it.
+const hasLocation = (r) => r && r.latitude != null && r.longitude != null;
+const NeedsLocationBadge = () => (
+  <span className="mx-1 inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 whitespace-nowrap">
+    Needs location
+  </span>
+);
+
 export default function DashboardPage() {
   const [reports, setReports] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -270,9 +279,8 @@ export default function DashboardPage() {
 
   // Memoize map center coordinates to stabilize map references
   const mapCenter = useMemo(() => {
-    return filteredReports.length 
-      ? [filteredReports[0].latitude, filteredReports[0].longitude] 
-      : [11.2719, 77.4120];
+    const first = filteredReports.find(hasLocation);
+    return first ? [Number(first.latitude), Number(first.longitude)] : [11.2719, 77.4120];
   }, [filteredReports]);
 
   // Apply hide-resolved filter for map markers only
@@ -400,8 +408,11 @@ export default function DashboardPage() {
         import('../services/nearbyInsights'),
         import('../services/priorityUtils'),
       ]);
-      const roadType   = await detectRoadType(report.latitude, report.longitude);
-      const nearby     = await getNearbyInsights(report.latitude, report.longitude);
+      // No coordinates -> nothing to look up; neutral values until the team places it.
+      const roadType   = hasLocation(report) ? await detectRoadType(report.latitude, report.longitude) : 'Unknown';
+      const nearby     = hasLocation(report)
+        ? await getNearbyInsights(report.latitude, report.longitude)
+        : { hospitalCount: 0, policeCount: 0, shopCount: 0, riskScore: 30, failed: true };
       const priorityInfo = calcPrio(
         report.ai_confidence ?? 0.2,
         selectedCategory,
@@ -484,7 +495,7 @@ export default function DashboardPage() {
   const [retryingRoadId, setRetryingRoadId] = useState(null);
 
   const handleRetryRoadDetection = async (report) => {
-    if (!report) return;
+    if (!report || !hasLocation(report)) return;
     setRetryingRoadId(report.id);
     try {
       const { detectRoadType } = await import('../services/roadDetection');
@@ -971,6 +982,7 @@ export default function DashboardPage() {
 
                                 {/* Location */}
                                 <td className="py-3 px-3 text-xs text-on-surface-variant whitespace-nowrap max-w-[120px] truncate">
+                                  {!hasLocation(r) && <NeedsLocationBadge />}{' '}
                                   {r.location_name || '—'}
                                 </td>
 
@@ -1237,6 +1249,7 @@ export default function DashboardPage() {
                         <span className="flex items-center gap-1">
                           <span className="material-symbols-outlined text-[14px]">location_on</span>
                           {report.location_name || '—'}
+                          {!hasLocation(report) && <NeedsLocationBadge />}
                         </span>
                         <span>{ageLabel}</span>
                       </div>
@@ -1417,11 +1430,13 @@ export default function DashboardPage() {
                 <div className="flex flex-col gap-1 md:col-span-2">
                   <span className="text-xs font-extrabold uppercase text-outline tracking-wider">GPS Coordinates & Location</span>
                   <span className="text-sm font-semibold text-on-surface">
-                    Latitude: {selectedReport.latitude?.toFixed(6)} | Longitude: {selectedReport.longitude?.toFixed(6)}
+                    {hasLocation(selectedReport)
+                      ? <>Latitude: {Number(selectedReport.latitude).toFixed(6)} | Longitude: {Number(selectedReport.longitude).toFixed(6)}</>
+                      : <>No GPS location — the citizen described the spot: {selectedReport.location_name || '—'} <NeedsLocationBadge /></>}
                   </span>
                   <span className="text-sm text-on-surface mt-1 flex items-center gap-2">
                     <span className="font-bold">Road Type:</span> {selectedReport.road_type || 'Unknown'}
-                    {(!selectedReport.road_type || selectedReport.road_type.toLowerCase() === 'unknown') && (
+                    {hasLocation(selectedReport) && (!selectedReport.road_type || selectedReport.road_type.toLowerCase() === 'unknown') && (
                       <button
                         onClick={() => handleRetryRoadDetection(selectedReport)}
                         disabled={retryingRoadId === selectedReport.id}
@@ -1482,7 +1497,7 @@ export default function DashboardPage() {
                         <span className="text-[10px] uppercase font-bold text-outline">Road Importance</span>
                         <span className="text-sm font-semibold text-on-surface mt-0.5 flex items-center gap-1.5">
                           {selectedReport.road_type || 'Unknown'}
-                          {(!selectedReport.road_type || selectedReport.road_type.toLowerCase() === 'unknown') && (
+                          {hasLocation(selectedReport) && (!selectedReport.road_type || selectedReport.road_type.toLowerCase() === 'unknown') && (
                             <button
                               onClick={() => handleRetryRoadDetection(selectedReport)}
                               disabled={retryingRoadId === selectedReport.id}
