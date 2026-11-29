@@ -315,6 +315,11 @@ function ReportFlow({ file }) {
         }
       }
 
+      // Keep every model's raw score so the admin can see why the AI decided this.
+      payload.ai_scores = aiResult
+        ? { reason: aiResult.reason ?? null, scores: aiResult.scores ?? null, models: aiResult.models ?? null, warnings: aiResult.warnings ?? null }
+        : { reason: 'ai_unavailable' };
+
       // Step: Alerting the city team
       setStep(3);
       const insert = async () => {

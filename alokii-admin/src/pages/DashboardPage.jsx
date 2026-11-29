@@ -14,6 +14,15 @@ const isReviewStatus = (status) => {
 
 // Citizens can now send a report without a location (phone GPS failed); the
 // spot is then described by a landmark in location_name and the team places it.
+// Plain-language reason for the AI decision (from the backend's "reason" field).
+const AI_REASON_TEXT = {
+  pothole: 'a pothole model was confident',
+  garbage: 'a garbage model was confident',
+  both_detected: 'both pothole and garbage seen, so sent for review',
+  nothing_detected: 'no model was sure enough, so sent for review',
+  blank_image: 'photo was blank or covered',
+  ai_unavailable: 'AI was unavailable when this was sent',
+};
 const hasLocation = (r) => r && r.latitude != null && r.longitude != null;
 const NeedsLocationBadge = () => (
   <span className="mx-1 inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 whitespace-nowrap">
@@ -1401,6 +1410,23 @@ export default function DashboardPage() {
                     ) : '—'}
                   </span>
                 </div>
+
+                {selectedReport.ai_scores && (
+                  <div className="flex flex-col gap-1 md:col-span-2">
+                    <span className="text-xs font-extrabold uppercase text-outline tracking-wider">AI Scores (why the AI decided this)</span>
+                    <span className="text-sm text-on-surface">
+                      {selectedReport.ai_scores.scores
+                        ? <>Pothole <b className="font-mono">{Math.round((selectedReport.ai_scores.scores.pothole || 0) * 100)}%</b> · Garbage <b className="font-mono">{Math.round((selectedReport.ai_scores.scores.garbage || 0) * 100)}%</b></>
+                        : 'No scores'}
+                      {selectedReport.ai_scores.reason && <> · <span className="text-on-surface-variant">{AI_REASON_TEXT[selectedReport.ai_scores.reason] || selectedReport.ai_scores.reason}</span></>}
+                    </span>
+                    {selectedReport.ai_scores.models && (
+                      <span className="text-xs text-on-surface-variant font-mono break-all">
+                        {Object.entries(selectedReport.ai_scores.models).map(([m, v]) => `${m}: ${v == null ? 'failed' : Math.round(v * 100) + '%'}`).join('  ·  ')}
+                      </span>
+                    )}
+                  </div>
+                )}
 
                 <div className="flex flex-col gap-1">
                   <span className="text-xs font-extrabold uppercase text-outline tracking-wider">Resolution Status</span>

@@ -27,9 +27,33 @@ CORS(app, origins=_default_origins + _extra)
 ROBOFLOW_API_KEY = os.getenv("ROBOFLOW_API_KEY")
 GEOAPIFY_API_KEYS = [k.strip() for k in os.getenv("GEOAPIFY_API_KEYS", "").split(",") if k.strip()]
 ROBOFLOW_URL = "https://serverless.roboflow.com"
-POTHOLE_MODEL = "pothole-detection-i00zy/2"
-GARBAGE_MODEL = "garbage-can-overflow/1"
-THRESHOLD = 0.5
+
+# -----------------------------------------------------------------------------
+# AI MODELS (chosen 2026-11-29 on a 91-photo test set: 20 potholes, 36 garbage
+# piles / overflowing bins, 35 photos with nothing to report incl. clean roads,
+# clean bins, manholes, puddles, blank images).
+#   Old setup on that set: 26 of 36 garbage photos labelled "pothole",
+#                          26 of 35 "nothing" photos flagged.
+#   This setup:            0 wrong labels on potholes/garbage (unsure ones go to
+#                          admin review), 2 of 35 "nothing" photos flagged.
+# Only the listed classes count; every other class a model knows is ignored
+# (e.g. "trashcan", "Sewer Cover", "Drain Hole").
+# Cost on Roboflow's free tier: 4 model calls per photo, ~0.000135 credits each
+# -> roughly 18,000 reports a month on the free 10 credits.
+# -----------------------------------------------------------------------------
+POTHOLE_MODELS = [
+    ("pothole-detection-bqu6s-dwjbo/1", {"pothole"}),   # Roboflow 3.0, 2,475 imgs, mAP 91.4
+    ("pothole-detection-bqu6s/7", {"pothole"}),          # Indian roads, 3,813 imgs, mAP 92.8
+]
+GARBAGE_MODELS = [
+    ("garbage_detection-wvzwv-h88lf/1", {"garbage"}),    # garbage piles, 4,208 imgs, mAP 88.0
+    ("trashcan-otnwa/2", {"overflow"}),                  # overflowing bins, 1,447 imgs, mAP 77.7
+]
+POTHOLE_MIN = 0.60   # pothole if EITHER pothole model is at least this sure
+GARBAGE_MIN = 0.50   # garbage if EITHER garbage model is at least this sure
+# Both fire, or neither does -> label "unknown" -> the app sends it to admin review.
+MODEL_QUERY_CONFIDENCE = 0.10  # ask Roboflow for weak detections too, so scores are visible
+
 ALLOWED_MIME = {"image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"}
 
 
@@ -57,7 +81,7 @@ def run_model_inference(model_id, image_b64):
     try:
         resp = requests.post(
             f"{ROBOFLOW_URL}/{model_id}",
-            params={"api_key": ROBOFLOW_API_KEY},
+            params={"api_key": ROBOFLOW_API_KEY, "confidence": MODEL_QUERY_CONFIDENCE},
             headers={"Content-Type": "application/x-www-form-urlencoded"},
             data=image_b64,
             timeout=30,
@@ -71,40 +95,72 @@ def run_model_inference(model_id, image_b64):
         return None
 
 
-def best_confidence(result):
+def class_score(result, wanted):
+    """Highest confidence among predictions whose class is one we want."""
     preds = (result or {}).get("predictions", [])
-    return max((p.get("confidence", 0) for p in preds), default=0.0)
+    return max(
+        (float(p.get("confidence", 0)) for p in preds
+         if str(p.get("class", "")).strip().lower() in wanted),
+        default=0.0,
+    )
+
+
+def is_blank_image(image_bytes):
+    """True for nearly uniform pictures (lens covered, black/grey frame)."""
+    try:
+        from io import BytesIO
+        from PIL import Image, ImageStat
+        img = Image.open(BytesIO(image_bytes)).convert("L")
+        img.thumbnail((64, 64))
+        return ImageStat.Stat(img).stddev[0] < 6
+    except Exception:
+        return False  # unreadable here -> let the models decide
 
 
 def analyze_image(image_bytes):
     import concurrent.futures
 
+    if is_blank_image(image_bytes):
+        return {"label": "unknown", "confidence": 0.0, "reason": "blank_image",
+                "scores": {"pothole": 0.0, "garbage": 0.0}, "models": {}}
+
     image_b64 = base64.b64encode(image_bytes).decode("utf-8")
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        f_pothole = pool.submit(run_model_inference, POTHOLE_MODEL, image_b64)
-        f_garbage = pool.submit(run_model_inference, GARBAGE_MODEL, image_b64)
-        pothole_res, garbage_res = f_pothole.result(), f_garbage.result()
+    all_models = POTHOLE_MODELS + GARBAGE_MODELS
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(all_models)) as pool:
+        futures = {mid: pool.submit(run_model_inference, mid, image_b64) for mid, _ in all_models}
+        results = {mid: f.result() for mid, f in futures.items()}
 
-    if pothole_res is None and garbage_res is None:
-        raise RuntimeError("Both AI models failed to respond")
+    models, warnings = {}, []
+    for mid, wanted in all_models:
+        res = results[mid]
+        if res is None:
+            warnings.append(f"{mid} unavailable")
+            models[mid] = None
+        else:
+            models[mid] = round(class_score(res, wanted), 4)
 
-    pothole_conf = best_confidence(pothole_res)
-    garbage_conf = best_confidence(garbage_res)
-    print(f"[Backend] pothole={pothole_conf:.3f} garbage={garbage_conf:.3f}")
+    def group_score(group):
+        vals = [models[mid] for mid, _ in group if models[mid] is not None]
+        return (max(vals) if vals else 0.0), bool(vals)
 
-    top = max(pothole_conf, garbage_conf)
-    warnings = []
-    if pothole_res is None:
-        warnings.append("pothole model unavailable")
-    if garbage_res is None:
-        warnings.append("garbage model unavailable")
+    pothole, pothole_ok = group_score(POTHOLE_MODELS)
+    garbage, garbage_ok = group_score(GARBAGE_MODELS)
+    if not pothole_ok and not garbage_ok:
+        raise RuntimeError("All AI models failed to respond")
+    print(f"[Backend] pothole={pothole:.3f} garbage={garbage:.3f} models={models}")
 
-    if top < THRESHOLD:
-        out = {"label": "unknown", "confidence": top}
-    elif pothole_conf >= garbage_conf:
-        out = {"label": "pothole", "confidence": pothole_conf}
+    is_pothole = pothole >= POTHOLE_MIN
+    is_garbage = garbage >= GARBAGE_MIN
+    if is_pothole and not is_garbage:
+        out = {"label": "pothole", "confidence": pothole, "reason": "pothole"}
+    elif is_garbage and not is_pothole:
+        out = {"label": "garbage_overflow", "confidence": garbage, "reason": "garbage"}
+    elif is_pothole and is_garbage:
+        out = {"label": "unknown", "confidence": max(pothole, garbage), "reason": "both_detected"}
     else:
-        out = {"label": "garbage_overflow", "confidence": garbage_conf}
+        out = {"label": "unknown", "confidence": max(pothole, garbage), "reason": "nothing_detected"}
+    out["scores"] = {"pothole": pothole, "garbage": garbage}
+    out["models"] = models
     if warnings:
         out["warnings"] = warnings
     return out

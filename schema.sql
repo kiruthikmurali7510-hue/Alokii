@@ -26,7 +26,8 @@ CREATE TABLE IF NOT EXISTS public.reports (
     is_neglected          BOOLEAN NOT NULL DEFAULT false,
     admin_notes           TEXT,
     resolved_at           TIMESTAMPTZ,
-    road_type             TEXT,                                -- 'Main Road', 'Medium Road', 'Local Road', 'Unknown'
+    road_type             TEXT,
+    ai_scores             JSONB,                               -- raw AI output: reason, scores, per-model scores                                -- 'Main Road', 'Medium Road', 'Local Road', 'Unknown'
     issue_severity_score  NUMERIC,
     road_importance_score NUMERIC,
     nearby_hospital_count INTEGER,
@@ -48,6 +49,7 @@ ALTER TABLE public.reports ADD COLUMN IF NOT EXISTS nearby_risk_score     NUMERI
 CREATE INDEX IF NOT EXISTS idx_reports_status       ON public.reports(status);
 CREATE INDEX IF NOT EXISTS idx_reports_issue_type   ON public.reports(issue_type);
 CREATE INDEX IF NOT EXISTS idx_reports_created_at   ON public.reports(created_at);
+ALTER TABLE public.reports ADD COLUMN IF NOT EXISTS ai_scores JSONB;
 -- Relax columns on databases created before 2026-11-29
 ALTER TABLE public.reports ALTER COLUMN reporter_name DROP NOT NULL;
 ALTER TABLE public.reports ALTER COLUMN latitude      DROP NOT NULL;
