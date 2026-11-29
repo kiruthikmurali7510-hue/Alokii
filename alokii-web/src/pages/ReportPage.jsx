@@ -28,6 +28,8 @@ import SuccessCard from '../components/SuccessCard';
 const STEPS = ['Photo uploaded', 'Checking the issue', 'Locating it on the map', 'Alerting the city team'];
 const STEP_MS = 800;        // each sending step stays on screen at least this long
 const SCAN_PASS_MS = 1600;  // one full sweep of the scan line (matches the rp-scan CSS animation)
+const SCAN_PASSES = 1.7;    // owner's choice: long enough to notice the scan before the tick
+const MIN_SCAN_MS = Math.round(SCAN_PASS_MS * SCAN_PASSES); // ~2.7 s
 const STREET_WAIT_MS = 5000;
 const PHONE_RE = /^\+?[0-9][0-9\s-]{6,17}$/;
 
@@ -121,10 +123,9 @@ function ReportFlow({ file }) {
 
   useEffect(() => {
     if (uploadState !== 'done' || phase !== 'checking') return undefined;
-    // The tick appears just as the scan line finishes a full sweep (one pass if the
-    // upload was quick; otherwise at the end of the pass that is running).
-    const elapsed = Date.now() - scanStartRef.current;
-    const wait = Math.max(1, Math.ceil(elapsed / SCAN_PASS_MS)) * SCAN_PASS_MS - elapsed;
+    // The scan runs at least 1.7 sweeps; if the upload takes longer, the tick
+    // appears as soon as it finishes.
+    const wait = Math.max(0, MIN_SCAN_MS - (Date.now() - scanStartRef.current));
     const t = setTimeout(() => setPhase('anim'), wait);
     return () => clearTimeout(t);
   }, [uploadState, phase]);
