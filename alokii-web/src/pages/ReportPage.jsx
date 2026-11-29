@@ -18,6 +18,7 @@ import { getNearbyInsights } from '../services/nearbyInsights';
 import { lookupStreetName } from '../services/placeLookup';
 import { getPendingPhoto, clearPendingPhoto } from '../services/pendingPhoto';
 import { readPhotoLocation } from '../services/photoLocation';
+import { shrinkPhoto } from '../services/shrinkPhoto';
 import useGeolocation from '../hooks/useGeolocation';
 // LANDMARK RULE lives in utils/locationRules.js — do not inline, change or drop it.
 import { landmarkPolicy, LANDMARK_REQUIRED_FROM_M, LANDMARK_REQUIRED_MESSAGE } from '../utils/locationRules';
@@ -26,7 +27,7 @@ import SuccessCard from '../components/SuccessCard';
 
 const STEPS = ['Photo uploaded', 'Checking the issue', 'Locating it on the map', 'Alerting the city team'];
 const STEP_MS = 800;        // each sending step stays on screen at least this long
-const MIN_SCAN_MS = 2200;   // the scan line runs at least this long before the tick
+const SCAN_PASS_MS = 1600;  // one full sweep of the scan line (matches the rp-scan CSS animation)
 const STREET_WAIT_MS = 5000;
 const PHONE_RE = /^\+?[0-9][0-9\s-]{6,17}$/;
 
@@ -87,6 +88,7 @@ function ReportFlow({ file }) {
   const [phase, setPhase] = useState('checking');               // checking | anim | shown
   const imageUrlRef = useRef(null);
   const aiPromiseRef = useRef(null);
+  const smallFileRef = useRef(null); // promise of the shrunk photo (upload + AI use this)
   const scanStartRef = useRef(Date.now());
   const startedRef = useRef(false);
 
@@ -94,19 +96,21 @@ function ReportFlow({ file }) {
     scanStartRef.current = Date.now();
     setUploadState('uploading');
     setPhase('checking');
-    uploadImage(file)
+    smallFileRef.current
+      .then((small) => uploadImage(small))
       .then((url) => { imageUrlRef.current = url; setUploadState('done'); })
       .catch((err) => {
         console.error('Upload failed:', err);
         setUploadState('error');
         setError(err.message || 'Photo upload failed.');
       });
-  }, [file]);
+  }, []);
 
   useEffect(() => {
     if (startedRef.current) return; // StrictMode runs effects twice in dev
     startedRef.current = true;
-    aiPromiseRef.current = runAIPipeline(file); // never rejects; null if the model is unavailable
+    smallFileRef.current = shrinkPhoto(file); // never rejects; falls back to the original
+    aiPromiseRef.current = smallFileRef.current.then((small) => runAIPipeline(small)); // null if the model is unavailable
     startUpload();
   }, [file, startUpload]);
 
@@ -117,7 +121,10 @@ function ReportFlow({ file }) {
 
   useEffect(() => {
     if (uploadState !== 'done' || phase !== 'checking') return undefined;
-    const wait = Math.max(0, MIN_SCAN_MS - (Date.now() - scanStartRef.current));
+    // The tick appears just as the scan line finishes a full sweep (one pass if the
+    // upload was quick; otherwise at the end of the pass that is running).
+    const elapsed = Date.now() - scanStartRef.current;
+    const wait = Math.max(1, Math.ceil(elapsed / SCAN_PASS_MS)) * SCAN_PASS_MS - elapsed;
     const t = setTimeout(() => setPhase('anim'), wait);
     return () => clearTimeout(t);
   }, [uploadState, phase]);
@@ -147,7 +154,7 @@ function ReportFlow({ file }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase]);
 
-  const ready = phase === 'shown' && uploadState === 'done';
+  const ready = phase !== 'checking' && uploadState === 'done'; // Send works as soon as the tick starts
 
   // ---------- location ----------
   const geo = useGeolocation();
